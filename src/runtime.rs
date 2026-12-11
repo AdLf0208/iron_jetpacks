@@ -189,6 +189,41 @@ pub fn input_from_flags(flags: i32) -> Flags {
     }
 }
 
+/// The bar `JetpackItem` (26.1) shows under a worn or held jetpack:
+/// `getBarWidth` is `round(13 - (capacity - stored) * 13 / capacity)`,
+/// `getBarColor` is `hsvToRgb(stored / capacity / 3, 1, 1)`, and
+/// `isBarVisible` holds for every non-creative tier (the iron tier here).
+/// Returns `(width 0..=13, rgb)`, or `None` when there is no tank to show:
+/// an unknown stack (no fuel reading) or a tier with no capacity.
+/// Charge above capacity clamps to a full bar.
+pub fn item_bar(fuel: Option<u32>, capacity: u32) -> Option<(i32, u32)> {
+    let fuel = fuel?.min(capacity);
+    if capacity == 0 {
+        return None;
+    }
+    let missing = capacity - fuel;
+    let width = (13.0f32 - missing as f32 * 13.0 / capacity as f32).round() as i32;
+    let fraction = fuel as f32 / capacity as f32;
+    Some((width.clamp(0, 13), hsv_rgb(fraction / 3.0)))
+}
+
+/// `Mth.hsvToRgb(hue, 1, 1)` packed as RGB, with Java's float arithmetic
+/// and truncation (the same calculation as the pin's damage bar).
+fn hsv_rgb(hue: f32) -> u32 {
+    let h = (hue * 6.0) as i32 % 6;
+    let f = hue * 6.0 - h as f32;
+    let (r, g, b) = match h {
+        0 => (1.0, f, 0.0),
+        1 => (1.0 - f, 1.0, 0.0),
+        2 => (0.0, 1.0, f),
+        3 => (0.0, 1.0 - f, 1.0),
+        4 => (f, 0.0, 1.0),
+        _ => (1.0, 0.0, 1.0 - f),
+    };
+    let channel = |v: f32| (v * 255.0) as i32;
+    (channel(r) as u32) << 16 | (channel(g) as u32) << 8 | channel(b) as u32
+}
+
 /// A command the mod owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -515,6 +550,46 @@ mod tests {
                 sprint: true,
             }
         );
+    }
+
+    #[test]
+    fn the_item_bar_at_half_charge_is_seven_yellow_pixels() {
+        // 400000/800000: round(13 - 400000*13/800000) = round(6.5) = 7;
+        // hue 0.5/3 at saturation/value 1 is yellow.
+        assert_eq!(item_bar(Some(400_000), IRON.capacity), Some((7, 0xFF_FF00)));
+    }
+
+    #[test]
+    fn the_item_bar_at_zero_charge_is_empty_and_red() {
+        assert_eq!(item_bar(Some(0), IRON.capacity), Some((0, 0xFF_0000)));
+    }
+
+    #[test]
+    fn the_item_bar_at_full_charge_is_thirteen_green_pixels() {
+        assert_eq!(
+            item_bar(Some(IRON.capacity), IRON.capacity),
+            Some((13, 0x00_FF00))
+        );
+    }
+
+    #[test]
+    fn the_item_bar_at_quarter_charge_is_three_orange_pixels() {
+        // round(13*0.25) = 3; hue 0.25/3 gives (255, 127, 0).
+        assert_eq!(item_bar(Some(200_000), IRON.capacity), Some((3, 0xFF_7F00)));
+    }
+
+    #[test]
+    fn the_item_bar_clamps_charge_above_capacity() {
+        assert_eq!(
+            item_bar(Some(900_000), IRON.capacity),
+            Some((13, 0x00_FF00))
+        );
+    }
+
+    #[test]
+    fn no_tank_or_unknown_tier_shows_no_bar() {
+        assert_eq!(item_bar(None, IRON.capacity), None);
+        assert_eq!(item_bar(Some(400_000), 0), None);
     }
 
     #[test]

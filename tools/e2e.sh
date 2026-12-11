@@ -26,8 +26,15 @@
 #     the thrust instead of a free-running tick;
 #   * an empty item tank with the engine on must not thrust: the last control,
 #     which isolates the fuel from the engine.
-# `NO_JETPACK=1` (alias `SELFTEST=1`) removes the chest item before the flight
-# phase: the same assertion must then fail, proving the check can fail.
+# `NO_JETPACK=1` removes the chest item before the flight phase: the same
+# assertion must then fail, proving the check can fail. `SELFTEST=1` instead
+# inverts the item-bar width expectation below (the flight legs keep their
+# in-run differential controls), so the bar check must fail.
+# The item-bar phase sets the tank to 400000/800000 FE, opens the inventory
+# `--offscreen`, screenshots it and parses the bar's foreground run and its
+# black background in the chest slot: width 7 yellow at half charge. After a
+# draining flight leg it screenshots again and asserts the parsed width is
+# the derived width of the drained reading, smaller than before.
 # `CONTROL_GAME`, when set by launcher-game.sh's env block, is the same Nightly
 # without this package: `item replace … with ironjetpacks:jetpack` must be
 # refused there (Unknown item), proving the id comes from the package.
@@ -49,8 +56,10 @@ GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/tmp/opencode/ironjetpacks-e2e.sock}
 WORLD=IronJetpacksE2E
-# SELFTEST is the campaign-standard name for the counterfactual leg.
-if [ "${SELFTEST:-0}" = 1 ]; then NO_JETPACK=1; export NO_JETPACK; fi
+# SELFTEST inverts the item-bar width assertion (below); it no longer
+# removes the jetpack, which `NO_JETPACK=1` still does for the flight leg.
+BAR_TAG=default
+if [ "${SELFTEST:-0}" = 1 ]; then BAR_TAG=selftest; fi
 CONTROL_REFUSED=none
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
@@ -119,13 +128,91 @@ trap finish EXIT
 # --creative creates the world with Allow Commands (owner permission 4); the
 # gamemode is switched to survival below, so the tank really drains. The
 # installed package supplies the item; nothing is loaded as a dev mod.
+# --offscreen (not --headless) so the inventory screenshots have a frame.
 launch() { # launch [WORLD]
     local world=${1:-$WORLD}
     rm -f "$SOCK"
     cd "$SCRATCH"
     "$CTL" --socket "$SOCK" launch --game "$GAME" --world "$world" \
-        --seed 20261103 --headless --wait --creative --resources "$RES"
+        --seed 20261103 --offscreen --wait --creative --resources "$RES"
     ctl wait-ready 120
+}
+
+# The derived bar for a charge: upstream's width round(13 - missing*13/cap)
+# and hsv(charge/cap/3, 1, 1). Prints "width r g b".
+bar_expected() { # bar_expected FUEL
+    python3 - "$1" <<'PY'
+import sys
+fuel = min(int(sys.argv[1]), 800000)
+cap = 800000
+width = int(13.0 - (cap - fuel) * 13.0 / cap + 0.5)
+hue = (fuel / cap) / 3.0
+h = int(hue * 6.0) % 6
+f = hue * 6.0 - h
+r, g, b = [(1, f, 0), (1 - f, 1, 0), (0, 1, f), (0, 1 - f, 1), (f, 0, 1), (1, 0, 1 - f)][h]
+print(width, int(r * 255), int(g * 255), int(b * 255))
+PY
+}
+
+# Parse one screenshot for the bar foreground of the expected colour:
+# the longest near-colour horizontal run, plus the black bar background
+# below it (13 GUI px wide) starting at the same x, which gives the scale.
+# Prints "width_gui run_px scale x y bg_px".
+parse_bar() { # parse_bar PNG R G B
+    python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+w, h = im.size
+tr, tg, tb = (int(sys.argv[i]) for i in (2, 3, 4))
+px = im.load()
+def near(p):
+    return abs(p[0] - tr) <= 40 and abs(p[1] - tg) <= 40 and abs(p[2] - tb) <= 40
+best = (0, 0, 0)
+for y in range(h):
+    run = 0
+    start = 0
+    for x in range(w + 1):
+        if x < w and near(px[x, y]):
+            if run == 0:
+                start = x
+            run += 1
+        else:
+            if run > best[0]:
+                best = (run, start, y)
+            run = 0
+run_px, x0, y0 = best
+if run_px == 0:
+    print("0 0 0 0 0 0")
+    raise SystemExit
+# Black background: longest pure-black run starting exactly at x0 in the
+# rows just below the foreground (its lower half is all black, 13*scale).
+bg = 0
+for y in range(max(0, y0 - 2), min(h, y0 + 24)):
+    n = 0
+    while x0 + n < w and px[x0 + n, y] == (0, 0, 0):
+        n += 1
+    bg = max(bg, n)
+scale = bg // 13 if bg >= 13 else 0
+width = run_px // scale if scale else 0
+print(width, run_px, scale, x0, y0, bg)
+PY
+}
+
+# Open the inventory, screenshot it to the evidence dir, close it, and
+# print the parsed bar as "width_gui run_px scale x y bg_px".
+bar_screenshot() { # bar_screenshot TAG EXPECTED_R EXPECTED_G EXPECTED_B
+    local tag=$1 er=$2 eg=$3 eb=$4
+    local dir="$CLONE/ports/_shared/evidence/ironjetpacks/itembar"
+    local png="$dir/bar-$tag-$BAR_TAG.png"
+    mkdir -p "$dir"
+    ctl open-inventory >/dev/null || fail "open-inventory failed ($tag)"
+    ctl wait-for screen inventory --timeout 15 >/dev/null \
+        || fail "the inventory screen never opened ($tag)"
+    ctl wait 5 >/dev/null
+    ctl screenshot "$png" >/dev/null || fail "ctl screenshot failed ($tag)"
+    echo "  bar screenshot ($tag): $png" >&2
+    parse_bar "$png" "$er" "$eg" "$eb"
 }
 
 # A high Overworld arena: clear of the surface mobs and of the End's exit
@@ -321,6 +408,65 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v a="$before_edge" -v b="$released_one" 'BEGIN { exit !(b < a) }' \
         || fail "the held edge did not spend fuel ($before_edge -> $released_one)"
 
+    echo "== item bar: half charge (400000/800000) shows the derived bar =="
+    ctl chat "/ironjetpacks fuel 400000" >/dev/null
+    ctl wait 3
+    bar_set=$(messages | grep 'fuel set to 400000 / 800000' | head -1 || true)
+    echo "  set-charge reply: ${bar_set:-none}"
+    [ -n "$bar_set" ] || fail "the fuel command did not set 400000 FE for the bar phase"
+    bar_fuel_before=$(chest_energy)
+    echo "  chest stack at bar phase: $(chest_stack)"
+    [ "$bar_fuel_before" = "400000" ] \
+        || fail "the chest stack carries ${bar_fuel_before:-no horizon_energy} at the bar phase, not 400000"
+    read -r bar_want_before bar_r_before bar_g_before bar_b_before <<<"$(bar_expected "$bar_fuel_before")"
+    bar_parse_before=$(bar_screenshot half "$bar_r_before" "$bar_g_before" "$bar_b_before")
+    read -r bar_parsed_before bar_run_before bar_scale_before bar_x_before bar_y_before bar_bg_before <<<"$bar_parse_before"
+    echo "  bar at $bar_fuel_before FE: parsed width ${bar_parsed_before} GUI px (run ${bar_run_before}px, scale ${bar_scale_before}, bg ${bar_bg_before}px at x=$bar_x_before y=$bar_y_before), expected $bar_want_before (rgb $bar_r_before,$bar_g_before,$bar_b_before)"
+    [ "$bar_scale_before" -ge 1 ] \
+        || fail "no black bar background under the parsed bar at $bar_fuel_before FE (bg ${bar_bg_before}px)"
+    bar_expect_assert=$bar_want_before
+    if [ "${SELFTEST:-0}" = 1 ]; then
+        bar_expect_assert=$((bar_want_before + 1))
+        echo "  SELFTEST=1: inverting the expected bar width to $bar_expect_assert"
+    fi
+    [ "$bar_parsed_before" = "$bar_expect_assert" ] \
+        || fail "the item bar at $bar_fuel_before FE parsed ${bar_parsed_before} GUI px wide, expected $bar_expect_assert"
+    ctl key esc tap >/dev/null
+    ctl wait 3
+    [ "$(ctl state | jq -r '.screen // ""')" = "playing" ] \
+        || fail "the inventory did not close after the first bar screenshot"
+
+    echo "== item bar shrinks after a draining flight leg =="
+    bar_drained=""
+    for attempt in 1 2 3; do
+        start=$(feet_y)
+        peak=$(hold_and_sample bar-drain)
+        sleep 1.5
+        ctl chat "/ironjetpacks fuel" >/dev/null
+        ctl wait 3
+        bar_now=$(query_fuel)
+        [ -n "$bar_now" ] || fail "no fuel reading during the bar drain leg"
+        echo "  bar drain attempt $attempt: fuel $bar_now FE (rose $(rise "$peak" "$start") blocks)"
+        awk -v f="$bar_now" -v b="$bar_fuel_before" 'BEGIN { exit !(f < b - 2000) }' && { bar_drained=$bar_now; break; }
+    done
+    [ -n "$bar_drained" ] || fail "the bar drain leg did not spend fuel below $bar_fuel_before FE"
+    bar_fuel_after=$(chest_energy)
+    [ "$bar_fuel_after" = "$bar_drained" ] \
+        || fail "after draining, the chest stack holds ${bar_fuel_after:-no horizon_energy} but the query said $bar_drained"
+    read -r bar_want_after bar_r_after bar_g_after bar_b_after <<<"$(bar_expected "$bar_fuel_after")"
+    bar_parse_after=$(bar_screenshot drained "$bar_r_after" "$bar_g_after" "$bar_b_after")
+    read -r bar_parsed_after bar_run_after bar_scale_after bar_x_after bar_y_after bar_bg_after <<<"$bar_parse_after"
+    echo "  bar at $bar_fuel_after FE: parsed width ${bar_parsed_after} GUI px (run ${bar_run_after}px, scale ${bar_scale_after}, bg ${bar_bg_after}px at x=$bar_x_after y=$bar_y_after), expected $bar_want_after (rgb $bar_r_after,$bar_g_after,$bar_b_after)"
+    [ "$bar_parsed_after" = "$bar_want_after" ] \
+        || fail "the drained item bar at $bar_fuel_after FE parsed ${bar_parsed_after} GUI px wide, expected $bar_want_after"
+    awk -v a="$bar_parsed_after" -v b="$bar_parsed_before" 'BEGIN { exit !(a < b) }' \
+        || fail "the item bar did not shrink after draining ($bar_parsed_before -> $bar_parsed_after GUI px, fuel $bar_fuel_before -> $bar_fuel_after)"
+    ctl key esc tap >/dev/null
+    ctl wait 3
+    [ "$(ctl state | jq -r '.screen // ""')" = "playing" ] \
+        || fail "the inventory did not close after the drained bar screenshot"
+    bar_delta=$((bar_fuel_before - bar_fuel_after))
+
     echo "== empty tank, engine on: still no thrust =="
     ctl chat "/ironjetpacks fuel 0" >/dev/null
     ctl wait 3
@@ -346,7 +492,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; unmodded control refused the jetpack id: $CONTROL_REFUSED"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi

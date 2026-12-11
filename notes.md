@@ -220,7 +220,7 @@ sources are the 12,496-byte bundle above.
    keybinds and the in-game HUD are deferred. The engine toggle exists only as
    the chat command, not as a keybind.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
 ## Verification results (2026-11-07, pin `41f822b6`)
 
@@ -740,15 +740,134 @@ HUD/item bar for the item tank, (3) hover/throttle keybinds not wired,
 > for every disabled control; the unmodded control refuses the item id;
 > `SELFTEST=1` fails as required.
 
+## Item bar for the tank (2026-12-11, version 0.2.2) — gap 2 closed
+
+Gap 2 (*"No HUD/item bar for the item tank; the charge is visible through
+`/ironjetpacks fuel`."*) is **closed** at pin `11cd443`. No publishing in
+this slice (the orchestrator appends to PR #1968).
+
+### Gate: pin surface and upstream semantics, measured first
+
+- **Pin surface present.** `surface.json`/`api-source` at `11cd443`:
+  `ItemPart::item_bar` (client, scope `item`, key `stack`) with
+  `ItemBarEvent { stack, bar: &mut Option<(i32, u32)> }` — "`bar` arrives
+  holding vanilla's value … and may be replaced (width `0..=13`, colour
+  `rgb`) or set to `None` to hide it. Asked each frame a stack is drawn.
+  Client-side." (`crates/horizon-mod-vocab/src/hooks/item_bar.rs:5-17`,
+  generated `mod_api_generated.rs:10260,11697-11703`.) Attach via
+  `Registrar::item_part(item_key, part)` with `#[mod_api::horizon_part]`
+  (`parts/items.rs:99-107`). The game asks it in
+  `paint_item_decorations` for every drawn stack, worn or held
+  (`inventory_slots.rs:140`), and paints a black 13×2 background with the
+  foreground colour over the first `width` pixels of the top row
+  (`hud_overlays.rs:815-819`). There is no content-side bar declaration to
+  use instead; the part is the declaration.
+- **Upstream rule** (26.1 `JetpackItem.java`, fetched for this slice; the
+  1.21.1 jar's class likewise overrides `isBarVisible`/`getBarWidth`/
+  `getBarColor`): visible for every non-creative tier (iron qualifies);
+  width `round(13 - (capacity - stored) * 13 / capacity)`; colour
+  `hsvToRgb(stored / capacity / 3, 1, 1)` — red at empty, yellow at half,
+  green at full. Scope is the stack wherever drawn (worn chest or held).
+- **Pure rule** (`runtime.rs::item_bar(fuel: Option<u32>, capacity: u32)
+  -> Option<(i32, u32)>`, TDD red first — E0425 before the function
+  existed, `itembar/red-test.log`): `None` fuel (no tank reading) or zero
+  capacity → no bar; charge clamps to capacity; width and colour exactly
+  upstream's. 400000/800000 → `(7, 0xFFFF00)`, 0 → `(0, 0xFF0000)`,
+  full → `(13, 0x00FF00)`, 200000 → `(3, 0xFF7F00)`.
+- **Glue** (`src/lib.rs`): `JetpackBar` part attached to
+  `ironjetpacks:jetpack` in `register`; it sets `*event.bar` from the
+  stack's own `horizon_energy` (the same reading the fuel query reports),
+  so worn, held and inventory draws all show the live charge with no
+  extra state. No probe/debug drawing ships — the only drawing is the
+  game's own bar paint of the returned value. `uses.json` in the package
+  names `item_bar`.
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `itembar/`)
+
+`BUILD_LOCAL` unset for unit/clippy/fmt/build/check/fits (remote-forwarded
+or local slot run); scoped local steps, as the recut required: the
+launcher game build (`launcher-game.sh build`, the exported game lives
+under `~/.cache/horizon-e2e`) and the e2e legs (`launcher-game.sh run`,
+same reason, plus the screenshots are written to the local evidence dir).
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` | 0 | `green-test-1.log`: **35 passed** (29 prior + 6 bar) |
+| `cargo fmt --check` | 0 | `fmt.log` |
+| `cargo clippy --all-targets --offline -- -D warnings` | 0 | `clippy.log`: 0 warnings |
+| `cargo horizon-mod build` ×2 | 0, 0 | `build1.log`/`build2.log`: byte-identical |
+| `cargo horizon-mod check` (+JSON) | 0 | `check.log`: 0.2.2, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0 |
+| `cargo horizon-mod fits … --build 11cd443…` | 0 | `fits.log`: `11cd443  made for`, FITS_EXIT:0 |
+| `verify-sdk-package.py ironjetpacks` | 0 | `verify.log`: 1/1 verified |
+
+Package: `ironjetpacks.hmod` in the port root, **35,387 B**, SHA-256
+`c9a2e98d16a610e9fa0e1000b13a160f6f4ea5e2dc86af981fa3d305509f541c`,
+44 entries, unsigned, no packed `Cargo.lock`.
+
+### In-game proof at `11cd443` (`--offscreen`, `itembar/e2e-default.log`)
+
+Launcher game `native-11cd443-931a24c7b0d6` (0.2.2), then the full prior
+scenario plus the bar phase, one `PASS` + `EXIT:0`:
+
+- **Prior legs green:** unmodded control `Unknown item
+  'ironjetpacks:jetpack'` (chest `item:null`, refused: yes — no package,
+  no jetpack, no bar); no-jetpack / empty-tank / engine-off controls rose
+  **1.2522 / 1.24919 / 1.2522**; charged engine-on jetpack rose **10.1763**;
+  tank 800000 → **796160** on the chest stack (query = `horizon_energy`);
+  key released → held at **795080**; empty armed tank rose only 1.2522.
+- **Bar at a set charge:** `/ironjetpacks fuel 400000` (reply `fuel set to
+  400000 / 800000`, chest stack `horizon_energy:400000`), inventory opened,
+  screenshot `bar-half-default.png` (1280×720). Parsed from the PNG: the
+  longest run of the derived colour (255,255,0) is **21 px = 7 GUI px at
+  scale 3**, over a **39 px = 13×3** black background at x=405, y=228 (the
+  chest slot) — expected 7. **Vision** (opened with `read`): the inventory
+  shows the worn jetpack in the chest slot with a yellow bar segment under
+  its icon, about half the black track; the pixel parse and the picture
+  agree.
+- **Bar shrinks after draining:** one held-jump flight leg drained
+  400000 → **395440 FE** (query = chest stack, Δ 4560); screenshot
+  `bar-drained-default.png` parses **18 px = 6 GUI px** (expected 6 at
+  395440, rgb 255,252,0) over the same 39 px background at the same
+  x/y. Vision: the yellow segment under the chest-slot jetpack is one GUI
+  pixel shorter than in the half-charge frame; parse and picture agree.
+- **SELFTEST** (`itembar/e2e-selftest.log`, `SELFTEST=1`): the expected
+  width is inverted to 8 → `FAIL: the item bar at 400000 FE parsed 7 GUI
+  px wide, expected 8`, `EXIT:1`. (Harness change: `SELFTEST=1` now
+  inverts the bar assertion instead of removing the jetpack;
+  `NO_JETPACK=1` still removes it for the flight counterfactual, and the
+  default leg keeps its no-jetpack/empty/engine-off differential
+  controls. The launch is `--offscreen` now so the screenshots exist.)
+
+### Gaps after this slice
+
+Gap 2 is closed. Gaps 3–7 from "Gaps after the recut" stay open,
+unclaimed: (3) hover/throttle keybinds not wired, (4) one item fixed to
+the iron tier, (5) horizontal flight deferred, (6) recipes flattened to
+the iron-tier chain, (7) guest flight untested (no second client).
+
+### Changelog for 0.2.2
+
+> Item bar for the tank at pin `11cd443`: the worn/held jetpack now shows
+> its charge as the small bar under the item — width
+> `round(13 − (capacity − stored)·13/capacity)` and colour
+> `hsv(stored/capacity/3, 1, 1)` as upstream, driven by the stack's own
+> `horizon_energy` through the client `ItemPart::item_bar`. Proven
+> in game (`--offscreen` screenshots with parsed pixels): 7 GUI px yellow
+> at 400000/800000 FE, 6 px at 395440 FE after a draining flight; the
+> unmodded control refuses the id; `SELFTEST=1` inverts the width
+> assertion. 35 unit tests (6 new for the bar rule); prior flight/tank
+> legs green in the same run.
+
 ## Next slice
 
-Gap 2, verbatim: *"No HUD/item bar for the item tank; the charge is visible
-through `/ironjetpacks fuel`."* Wire the item bar (`item_bar`) so the worn
-jetpack stack shows its charge fraction. It fits the logic tier (same
-tick/command path, no new tier surface). In-game proof: equip a jetpack at a
-known charge (e.g. `/ironjetpacks fuel 400000`), take an `--offscreen`
-`ctl screenshot` and assert the item-bar pixels/readout correspond to
-400000/800000, then repeat after a flight leg drains the tank and assert the
-bar moved to the parsed `horizon_energy` value; the unmodded control (no
-package) shows no bar for the id. TDD-red first in `runtime.rs` for the
-fraction mapping if any rule is added.
+Gap 3, verbatim: *"Hover/throttle keybinds are not wired (hover stays
+off; the engine has a command)."* Wire the hover toggle (and throttle if
+the pin's key surface allows) so the runtime's already-tested hover
+branches run in game. It fits the logic tier (same tick/input path, no
+new tier surface). In-game proof: enable hover on the worn jetpack, hold
+no ascend key airborne, and assert via `ctl state` that the player
+settles at the slow hover fall instead of falling; the hover-off control
+falls; a `SELFTEST=1` inversion must fail. Gate first on the pin's
+keybind/component surface for a hover switch reachable by an ordinary
+player (the engine component is the model), and record
+`blocked(<symbol>)` with grep evidence if that surface is absent.

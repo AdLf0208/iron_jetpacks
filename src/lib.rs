@@ -14,11 +14,11 @@ use std::sync::{Mutex, MutexGuard};
 use mod_api::{
     self, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandInvocation,
     CommandSource, Component, ComponentTypesEvent, Compound, EnergyHandler, EquipmentSlot, Flow,
-    GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, ItemPlace, ItemStack, PlayerInputEvent,
-    PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, Tag, Text, Transaction,
+    GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, ItemBarEvent, ItemPart, ItemPlace,
+    ItemStack, PlayerInputEvent, PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, Transaction,
 };
-use runtime::{Action, Flags, IRON, Input, State, input_from_flags, parse, step};
+use runtime::{Action, Flags, IRON, Input, State, input_from_flags, item_bar, parse, step};
 
 /// The single 26.1 jetpack item; the port fixes its tier to iron.
 const ITEM: &str = "ironjetpacks:jetpack";
@@ -345,9 +345,24 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
     }
 }
 
+/// The jetpack's charge bar, attached to the jetpack item only: wherever
+/// the game draws that stack (worn in the chest slot, held, or in any
+/// inventory) the bar shows the stack's own `horizon_energy` fraction.
+/// The part is scoped to the item, so no other stack is asked.
+struct JetpackBar;
+
+#[mod_api::horizon_part]
+impl ItemPart for JetpackBar {
+    fn item_bar(&self, _host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
+        *event.bar = item_bar(Some(energy(event.stack)), IRON.capacity);
+    }
+}
+
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        let jetpack = r.item_key(ITEM);
+        r.item_part(jetpack, JetpackBar);
         r.item_capability(
             &ITEM_ENERGY,
             ITEM,
