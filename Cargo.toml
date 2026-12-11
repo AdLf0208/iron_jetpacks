@@ -1,6 +1,6 @@
 [package]
 name = "horizon-ironjetpacks"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 license = "MIT"
 description = "Iron Jetpacks for Horizon: a jetpack_id-selected tier's powered vertical flight"

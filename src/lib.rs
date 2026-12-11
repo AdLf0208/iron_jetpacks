@@ -57,6 +57,10 @@ struct Mod;
 struct Store {
     jump_held: BTreeMap<u128, bool>,
     sneak_held: BTreeMap<u128, bool>,
+    forward_held: BTreeMap<u128, bool>,
+    back_held: BTreeMap<u128, bool>,
+    left_held: BTreeMap<u128, bool>,
+    right_held: BTreeMap<u128, bool>,
     guest_input: BTreeMap<u128, Flags>,
 }
 
@@ -315,28 +319,46 @@ fn input_for(host: &dyn ServerHost, player: PlayerRef) -> Input {
     let sprinting = entity.is_sprinting(host).unwrap_or(false);
     let on_ground = entity.on_ground(host).unwrap_or(false);
     let in_water = entity.is_in_water(host).unwrap_or(false);
+    // Horizontal flight reads the body too: crouching halves the sideways
+    // speed, gliding suppresses it, and the push follows the facing yaw
+    // (`PlayerTickHandler.java:69-72`).
+    let crouching = entity.is_crouching(host).unwrap_or(false);
+    let fall_flying = host
+        .living(entity)
+        .and_then(|living| living.is_gliding(host))
+        .unwrap_or(false);
+    let yaw_deg = entity
+        .rotation(host)
+        .map_or(0.0, |[yaw, _pitch]| f64::from(yaw));
     let mut guard = store();
     let store = guard.get_or_insert_with(Store::default);
+    let held = |map: &BTreeMap<u128, bool>| map.get(&player.uuid()).copied().unwrap_or(false);
     match store.guest_input.get(&player.uuid()).copied() {
         Some(flags) => Input {
             up: flags.up,
             down: flags.down,
             sprint: flags.sprint || sprinting,
+            forward: flags.forward,
+            back: flags.back,
+            left: flags.left,
+            right: flags.right,
+            crouching,
+            fall_flying,
+            yaw_deg,
             on_ground,
             in_water,
         },
         None => Input {
-            up: store
-                .jump_held
-                .get(&player.uuid())
-                .copied()
-                .unwrap_or(false),
-            down: store
-                .sneak_held
-                .get(&player.uuid())
-                .copied()
-                .unwrap_or(false),
+            up: held(&store.jump_held),
+            down: held(&store.sneak_held),
             sprint: sprinting,
+            forward: held(&store.forward_held),
+            back: held(&store.back_held),
+            left: held(&store.left_held),
+            right: held(&store.right_held),
+            crouching,
+            fall_flying,
+            yaw_deg,
             on_ground,
             in_water,
         },
@@ -388,9 +410,12 @@ fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
     // `entity_set_velocity` refuses a player (its client moves it); `Entity.push`
     // does not, and adding the difference lands exactly at the runtime's target
     // while leaving the other axes alone. The server's next tick sends the change
-    // to the player's client as `SetEntityMotion`.
+    // to the player's client as `SetEntityMotion`. The horizontal push rides
+    // the same call: it is an added delta (upstream `moveRelative`), not a
+    // velocity set.
     let delta = target - velocity[1];
-    let _ = player.entity().push(host, [0.0, delta, 0.0]);
+    let [push_x, push_z] = stepped.velocity_xz.unwrap_or([0.0, 0.0]);
+    let _ = player.entity().push(host, [push_x, delta, push_z]);
     // `PlayerTickHandler.java:91`: fall protection on every thrust tick.
     player.entity().reset_fall_distance(host);
 }
@@ -645,10 +670,21 @@ impl Hooks for Mod {
         };
         let jump = held("key.jump");
         let sneak = held("key.shift");
+        // The horizontal keys ride the same window sample: the host's
+        // WASD reaches the server tick only through what the client
+        // reports here (a guest's come through `player_input` flags).
+        let forward = held("key.forward");
+        let back = held("key.back");
+        let left = held("key.left");
+        let right = held("key.right");
         let mut guard = store();
         let store = guard.get_or_insert_with(Store::default);
         store.jump_held.insert(player.uuid(), jump);
         store.sneak_held.insert(player.uuid(), sneak);
+        store.forward_held.insert(player.uuid(), forward);
+        store.back_held.insert(player.uuid(), back);
+        store.left_held.insert(player.uuid(), left);
+        store.right_held.insert(player.uuid(), right);
     }
 
     /// A press of a registered keybind sends its command as the player's own

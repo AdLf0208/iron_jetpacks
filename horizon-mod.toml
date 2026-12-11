@@ -1,11 +1,12 @@
 id = "ironjetpacks"
 name = "Iron Jetpacks"
-version = "0.2.4"
+version = "0.2.5"
 description = """Iron Jetpacks for Horizon: one jetpack item whose ironjetpacks:jetpack_id component selects
-among the fourteen upstream tiers, with a powered vertical flight model and an item-backed tank.
+among the fourteen upstream tiers, with a powered flight model and an item-backed tank.
 Worn in the chest slot it lifts the player while jump is held and the engine is on; each tier flies
 at its own speed and drains its own usage per thrust tick, sprinting multiplies both the lift and
-the burn, and an empty tank cuts thrust. The tier items and the recipe chain ship with it.
+the burn, an empty tank cuts thrust, and held WASD drives horizontal flight at the tier's sideways
+speed (sprinting faster forward). The tier items and the recipe chain ship with it.
 Rewritten from Iron Jetpacks 8.0.11 by BlakeBr0 (MIT)."""
 authors = ["BlakeBr0 (upstream)", "Horizon native mod contributors"]
 # The SDK package (mod API 0.2): one flat .hmod with the code in src/ and the carried item

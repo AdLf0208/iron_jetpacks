@@ -24,12 +24,17 @@ pub struct Tier {
     pub speed_vert: f64,
     /// `accelVert`: the per-tick acceleration.
     pub accel_vert: f64,
+    /// `speedSide`: the sideways/forward push of one thrusting tick.
+    pub speed_side: f64,
     /// `speedHoverAscend`: the hover-mode ascent cap.
     pub speed_hover_ascend: f64,
     /// `speedHoverDescend`: the fast hover fall speed.
     pub speed_hover_descend: f64,
     /// `speedHoverSlow`: the slow hover fall speed.
     pub speed_hover_slow: f64,
+    /// `sprintSpeed`: the forward-push multiplier while sprinting
+    /// (`PlayerTickHandler.java:70`); sideways flight ignores it.
+    pub sprint_speed: f64,
     /// `sprintSpeedVert`: the ascent multiplier while sprinting.
     pub sprint_speed_vert: f64,
     /// `sprintFuel`: the fuel-usage multiplier while sprinting.
@@ -45,9 +50,11 @@ pub const IRON: Tier = Tier {
     usage: 120,
     speed_vert: 0.41,
     accel_vert: 0.12,
+    speed_side: 0.14,
     speed_hover_ascend: 0.27,
     speed_hover_descend: 0.25,
     speed_hover_slow: 0.075,
+    sprint_speed: 1.1,
     sprint_speed_vert: 1.05,
     sprint_fuel: 2.1,
 };
@@ -56,8 +63,7 @@ pub const IRON: Tier = Tier {
 /// `:27-41` stats, 26.1 branch). `setStats` argument order is
 /// (capacity, usage, speedVert, accelVert, speedSide, speedHoverAscend,
 /// speedHoverDescend, speedHoverSlow, sprintSpeed, sprintSpeedVert,
-/// sprintFuel) — `Jetpack.java:76`; the two horizontal numbers have no
-/// field here (horizontal flight is gap 5, deferred). The creative
+/// sprintFuel) — `Jetpack.java:76`. The creative
 /// tier's capacity and usage are 0 (`ModJetpacks.java:34`).
 pub const TIERS: [Tier; 14] = [
     Tier {
@@ -67,9 +73,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 32,
         speed_vert: 0.18,
         accel_vert: 0.10,
+        speed_side: 0.06,
         speed_hover_ascend: 0.16,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.14,
+        sprint_speed: 1.0,
         sprint_speed_vert: 1.0,
         sprint_fuel: 1.0,
     },
@@ -80,9 +88,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 70,
         speed_vert: 0.25,
         accel_vert: 0.11,
+        speed_side: 0.08,
         speed_hover_ascend: 0.18,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.10,
+        sprint_speed: 1.0,
         sprint_speed_vert: 1.0,
         sprint_fuel: 1.0,
     },
@@ -93,9 +103,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 85,
         speed_vert: 0.29,
         accel_vert: 0.11,
+        speed_side: 0.1,
         speed_hover_ascend: 0.23,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.092,
+        sprint_speed: 1.05,
         sprint_speed_vert: 1.025,
         sprint_fuel: 1.4,
     },
@@ -107,9 +119,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 300,
         speed_vert: 0.61,
         accel_vert: 0.13,
+        speed_side: 0.15,
         speed_hover_ascend: 0.34,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.03,
+        sprint_speed: 1.5,
         sprint_speed_vert: 1.25,
         sprint_fuel: 3.2,
     },
@@ -120,9 +134,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 650,
         speed_vert: 0.90,
         accel_vert: 0.15,
+        speed_side: 0.19,
         speed_hover_ascend: 0.41,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.005,
+        sprint_speed: 1.8,
         sprint_speed_vert: 1.4,
         sprint_fuel: 3.8,
     },
@@ -133,9 +149,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 880,
         speed_vert: 1.03,
         accel_vert: 0.17,
+        speed_side: 0.21,
         speed_hover_ascend: 0.45,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.0,
+        sprint_speed: 2.0,
         sprint_speed_vert: 1.5,
         sprint_fuel: 4.0,
     },
@@ -146,9 +164,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 0,
         speed_vert: 1.03,
         accel_vert: 0.17,
+        speed_side: 0.21,
         speed_hover_ascend: 0.45,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.0,
+        sprint_speed: 2.0,
         sprint_speed_vert: 1.5,
         sprint_fuel: 0.0,
     },
@@ -159,9 +179,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 120,
         speed_vert: 0.41,
         accel_vert: 0.12,
+        speed_side: 0.14,
         speed_hover_ascend: 0.27,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.075,
+        sprint_speed: 1.1,
         sprint_speed_vert: 1.05,
         sprint_fuel: 2.1,
     },
@@ -172,9 +194,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 150,
         speed_vert: 0.48,
         accel_vert: 0.13,
+        speed_side: 0.15,
         speed_hover_ascend: 0.30,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.07,
+        sprint_speed: 1.3,
         sprint_speed_vert: 1.15,
         sprint_fuel: 2.7,
     },
@@ -185,9 +209,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 350,
         speed_vert: 0.67,
         accel_vert: 0.135,
+        speed_side: 0.155,
         speed_hover_ascend: 0.35,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.025,
+        sprint_speed: 1.5,
         sprint_speed_vert: 1.25,
         sprint_fuel: 3.2,
     },
@@ -198,9 +224,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 310,
         speed_vert: 0.79,
         accel_vert: 0.14,
+        speed_side: 0.17,
         speed_hover_ascend: 0.37,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.03,
+        sprint_speed: 1.6,
         sprint_speed_vert: 1.3,
         sprint_fuel: 3.5,
     },
@@ -211,9 +239,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 350,
         speed_vert: 0.61,
         accel_vert: 0.13,
+        speed_side: 0.15,
         speed_hover_ascend: 0.34,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.03,
+        sprint_speed: 1.5,
         sprint_speed_vert: 1.25,
         sprint_fuel: 3.2,
     },
@@ -224,9 +254,11 @@ pub const TIERS: [Tier; 14] = [
         usage: 720,
         speed_vert: 0.92,
         accel_vert: 0.155,
+        speed_side: 0.193,
         speed_hover_ascend: 0.42,
         speed_hover_descend: 0.25,
         speed_hover_slow: 0.005,
+        sprint_speed: 1.8,
         sprint_speed_vert: 1.4,
         sprint_fuel: 3.8,
     },
@@ -263,7 +295,7 @@ pub fn clamp_fuel(amount: u32, tier: &Tier) -> u32 {
 }
 
 /// What the player's input and body say this tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
     /// `InputHandler.isHoldingUp`: the jump/ascend key is held.
     pub up: bool,
@@ -271,6 +303,21 @@ pub struct Input {
     pub down: bool,
     /// `InputHandler.isHoldingSprint` or `Player.isSprinting`.
     pub sprint: bool,
+    /// `InputHandler.isHoldingForwards`: forward held.
+    pub forward: bool,
+    /// `InputHandler.isHoldingBackwards`: back held.
+    pub back: bool,
+    /// `InputHandler.isHoldingLeft`: left held.
+    pub left: bool,
+    /// `InputHandler.isHoldingRight`: right held.
+    pub right: bool,
+    /// `Player.isCrouching`: halves the sideways speed
+    /// (`PlayerTickHandler.java:69`).
+    pub crouching: bool,
+    /// `Player.isFallFlying`: no sideways move while gliding (`:72`).
+    pub fall_flying: bool,
+    /// `Entity.getYRot` in degrees: the facing the push follows.
+    pub yaw_deg: f64,
     pub on_ground: bool,
     pub in_water: bool,
 }
@@ -300,6 +347,9 @@ pub struct Step {
     pub spent: u32,
     /// The vertical velocity to set, when the jetpack thrusts this tick.
     pub velocity_y: Option<f64>,
+    /// The horizontal push (`[x, z]`, blocks/tick added) when a direction
+    /// is held on a thrusting tick; `None` pushes nothing.
+    pub velocity_xz: Option<[f64; 2]>,
 }
 
 /// One `PlayerTickEvent.Pre` for a worn jetpack. `motion_y` is the player's
@@ -309,6 +359,7 @@ pub fn step(tier: &Tier, state: State, input: Input, motion_y: f64) -> Step {
         fuel: state.fuel,
         spent: 0,
         velocity_y: None,
+        velocity_xz: None,
     };
     if !state.engine_on {
         return idle;
@@ -337,6 +388,7 @@ pub fn step(tier: &Tier, state: State, input: Input, motion_y: f64) -> Step {
             fuel,
             spent,
             velocity_y: None,
+            velocity_xz: None,
         };
     }
     // `PlayerTickHandler.java:32`: stronger acceleration from rest/falling.
@@ -378,17 +430,60 @@ pub fn step(tier: &Tier, state: State, input: Input, motion_y: f64) -> Step {
         fuel,
         spent,
         velocity_y: Some(velocity_y),
+        velocity_xz: horizontal_push(tier, input, state.throttle),
     }
+}
+
+/// One tick's horizontal push, upstream `PlayerTickHandler.java:69-88`
+/// inside the same gate as the vertical thrust: crouching halves
+/// `speedSide`, throttle scales the sideways speed, sprinting multiplies
+/// the forward speed by `sprintSpeed` (and, as upstream has it there,
+/// throttle again); back travels at −0.8×. The local (forward, left)
+/// vector is rotated by the facing yaw the way the pin's `moveRelative`
+/// rotates it (`living_air.rs`: `x·cos − z·sin`, `z·cos + x·sin`).
+/// Nothing held, or gliding, pushes nothing.
+fn horizontal_push(tier: &Tier, input: Input, throttle: f64) -> Option<[f64; 2]> {
+    if input.fall_flying || !(input.forward || input.back || input.left || input.right) {
+        return None;
+    }
+    let sideways = tier.speed_side * if input.crouching { 0.5 } else { 1.0 } * throttle;
+    let forward_speed = sideways
+        * if input.sprint {
+            tier.sprint_speed
+        } else {
+            1.0
+        }
+        * throttle;
+    let (mut local_x, mut local_z) = (0.0, 0.0);
+    if input.forward {
+        local_z += forward_speed;
+    }
+    if input.back {
+        local_z -= sideways * 0.8;
+    }
+    if input.left {
+        local_x += sideways;
+    }
+    if input.right {
+        local_x -= sideways;
+    }
+    let yaw = input.yaw_deg.to_radians();
+    let (sin, cos) = yaw.sin_cos();
+    Some([local_x * cos - local_z * sin, local_z * cos + local_x * sin])
 }
 
 /// `PlayerInput`'s flag bits (`horizon-protocol/src/packets/play.rs`), as
 /// `native_player_input` hands them to the server for a guest.
+pub const FLAG_FORWARD: i32 = 1;
+pub const FLAG_BACK: i32 = 2;
+pub const FLAG_LEFT: i32 = 4;
+pub const FLAG_RIGHT: i32 = 8;
 pub const FLAG_JUMP: i32 = 16;
 pub const FLAG_SHIFT: i32 = 32;
 pub const FLAG_SPRINT: i32 = 64;
 
-/// The input a guest's flags carry. Forward/back/left/right are other bits of
-/// the same field; only the jetpack's three keys are read here.
+/// The input a guest's flags carry (`PlayerTickHandler`'s seven booleans,
+/// `InputHandler.java:52-60`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     /// Jump: upstream's ascend key.
@@ -397,6 +492,14 @@ pub struct Flags {
     pub down: bool,
     /// Sprint: the vertical and fuel multiplier.
     pub sprint: bool,
+    /// Forward held: the `speedForward` push.
+    pub forward: bool,
+    /// Back held: the −0.8× push.
+    pub back: bool,
+    /// Left held: the sideways push.
+    pub left: bool,
+    /// Right held: the sideways push.
+    pub right: bool,
 }
 
 /// Decode a guest's `PlayerInput` flags.
@@ -405,6 +508,10 @@ pub fn input_from_flags(flags: i32) -> Flags {
         up: flags & FLAG_JUMP != 0,
         down: flags & FLAG_SHIFT != 0,
         sprint: flags & FLAG_SPRINT != 0,
+        forward: flags & FLAG_FORWARD != 0,
+        back: flags & FLAG_BACK != 0,
+        left: flags & FLAG_LEFT != 0,
+        right: flags & FLAG_RIGHT != 0,
     }
 }
 
@@ -596,6 +703,13 @@ mod tests {
             up,
             down: false,
             sprint: false,
+            forward: false,
+            back: false,
+            left: false,
+            right: false,
+            crouching: false,
+            fall_flying: false,
+            yaw_deg: 0.0,
             on_ground: true,
             in_water: false,
         }
@@ -869,14 +983,17 @@ mod tests {
                 ..Flags::default()
             }
         );
-        // Forward/back/left/right are other bits of the same field and are
-        // not this port's input.
+        // The direction bits decode too (guest horizontal flight, gap 5).
         assert_eq!(
             input_from_flags(1 | 2 | 4 | 8 | FLAG_JUMP | FLAG_SHIFT | FLAG_SPRINT),
             Flags {
                 up: true,
                 down: true,
                 sprint: true,
+                forward: true,
+                back: true,
+                left: true,
+                right: true,
             }
         );
     }
@@ -1101,5 +1218,198 @@ mod tests {
         assert_eq!(parse("ironjetpacks engine off"), Action::SetEngine(false));
         assert_eq!(parse("ironjetpacks engine maybe"), Action::Bad);
         assert_eq!(parse("ironjetpacks engine on now"), Action::Bad);
+    }
+
+    fn horizontal_input(yaw_deg: f64) -> Input {
+        let mut input = input(true);
+        input.forward = true;
+        input.yaw_deg = yaw_deg;
+        input
+    }
+
+    fn push_xz(step: Step) -> [f64; 2] {
+        step.velocity_xz.expect("a horizontal push this tick")
+    }
+
+    #[test]
+    fn the_tier_table_carries_speed_side_and_sprint_speed() {
+        // `ModJetpacks.java:27-41` (26.1 branch): the 5th and 9th
+        // `setStats` numbers (`Jetpack.java:76`).
+        let expected = [
+            ("ironjetpacks:wood", 0.06, 1.0),
+            ("ironjetpacks:stone", 0.08, 1.0),
+            ("ironjetpacks:copper", 0.10, 1.05),
+            ("ironjetpacks:iron", 0.14, 1.1),
+            ("ironjetpacks:gold", 0.15, 1.5),
+            ("ironjetpacks:diamond", 0.19, 1.8),
+            ("ironjetpacks:emerald", 0.21, 2.0),
+            ("ironjetpacks:creative", 0.21, 2.0),
+            ("ironjetpacks:bronze", 0.14, 1.1),
+            ("ironjetpacks:silver", 0.15, 1.3),
+            ("ironjetpacks:steel", 0.155, 1.5),
+            ("ironjetpacks:electrum", 0.17, 1.6),
+            ("ironjetpacks:invar", 0.15, 1.5),
+            ("ironjetpacks:platinum", 0.193, 1.8),
+        ];
+        assert_eq!(TIERS.len(), expected.len());
+        for (tier, (id, speed_side, sprint_speed)) in TIERS.iter().zip(expected) {
+            assert_eq!(tier.id, id, "tier id at {id}");
+            assert_eq!(tier.speed_side, speed_side, "speedSide of {id}");
+            assert_eq!(tier.sprint_speed, sprint_speed, "sprintSpeed of {id}");
+        }
+        assert_eq!(IRON.speed_side, 0.14);
+        assert_eq!(IRON.sprint_speed, 1.1);
+    }
+
+    #[test]
+    fn forward_pushes_along_facing_at_speed_side() {
+        // Yaw 0 faces south (+z): forward is (0, speedSide).
+        // `PlayerTickHandler.java:73-75` + the pin's moveRelative rotation.
+        let south = step(&IRON, state(1_000), horizontal_input(0.0), 0.0);
+        assert_eq!(push_xz(south), [0.0, 0.14]);
+        assert_eq!(velocity(south), 0.3, "vertical thrust is unchanged");
+        // Yaw 90 faces west (-x).
+        let west = push_xz(step(&IRON, state(1_000), horizontal_input(90.0), 0.0));
+        assert!(west[0] < -0.139 && west[0] > -0.141, "west push {west:?}");
+        assert!(west[1].abs() < 1e-9, "west push has no z drift {west:?}");
+        // Yaw 180 faces north (-z).
+        let north = push_xz(step(&IRON, state(1_000), horizontal_input(180.0), 0.0));
+        assert!(north[1] < -0.139 && north[1] > -0.141, "north push {north:?}");
+    }
+
+    #[test]
+    fn back_left_and_right_push_at_their_upstream_factors() {
+        // `PlayerTickHandler.java:77-87`: back −0.8·speedSideways,
+        // left +speedSideways (x), right −speedSideways (x), before yaw.
+        let mut back = horizontal_input(0.0);
+        back.forward = false;
+        back.back = true;
+        let back_push = push_xz(step(&IRON, state(1_000), back, 0.0));
+        assert!(back_push[0] == 0.0 && (back_push[1] + 0.112).abs() < 1e-12, "back push {back_push:?}");
+        let mut left = horizontal_input(0.0);
+        left.forward = false;
+        left.left = true;
+        assert_eq!(push_xz(step(&IRON, state(1_000), left, 0.0)), [0.14, 0.0]);
+        let mut right = horizontal_input(0.0);
+        right.forward = false;
+        right.right = true;
+        assert_eq!(push_xz(step(&IRON, state(1_000), right, 0.0)), [-0.14, 0.0]);
+    }
+
+    #[test]
+    fn sprint_multiplies_the_forward_push_by_sprint_speed() {
+        // `PlayerTickHandler.java:70`: sprinting forward travels at
+        // speedSideways · sprintSpeed (iron 0.14 × 1.1, diamond 0.19 × 1.8).
+        let mut input = horizontal_input(0.0);
+        input.sprint = true;
+        let iron = push_xz(step(&IRON, state(1_000), input, 0.0));
+        assert!((iron[1] - 0.154).abs() < 1e-12, "iron sprint push {iron:?}");
+        let diamond_tier = tier_by_id("ironjetpacks:diamond").expect("diamond tier");
+        let flown = push_xz(step(&diamond_tier, state(1_000_000), input, 0.0));
+        assert!((flown[1] - 0.342).abs() < 1e-12, "diamond sprint push {flown:?}");
+        // Sprint does not multiply sideways flight (`:81-87` use the plain
+        // sideways speed even while sprinting).
+        let mut left = horizontal_input(0.0);
+        left.forward = false;
+        left.left = true;
+        left.sprint = true;
+        assert_eq!(push_xz(step(&IRON, state(1_000), left, 0.0)), [0.14, 0.0]);
+    }
+
+    #[test]
+    fn crouching_halves_the_sideways_speed() {
+        // `PlayerTickHandler.java:69`: crouching halves speedSide before
+        // throttle and the sprint multiplier.
+        let mut input = horizontal_input(0.0);
+        input.crouching = true;
+        assert_eq!(push_xz(step(&IRON, state(1_000), input, 0.0)), [0.0, 0.07]);
+    }
+
+    #[test]
+    fn throttle_scales_sideways_once_and_forward_twice_as_upstream() {
+        // `PlayerTickHandler.java:69-70`: speedSideways already carries
+        // throttle, and speedForward multiplies it again. Preserved
+        // upstream quirk: at the default throttle 1.0 both are equal.
+        let mut slowed = state(1_000);
+        slowed.throttle = 0.5;
+        let forward = push_xz(step(&IRON, slowed, horizontal_input(0.0), 0.0));
+        assert!((forward[1] - 0.035).abs() < 1e-12, "throttled forward {forward:?}");
+        let mut left = horizontal_input(0.0);
+        left.forward = false;
+        left.left = true;
+        assert_eq!(push_xz(step(&IRON, slowed, left, 0.0)), [0.07, 0.0]);
+    }
+
+    #[test]
+    fn no_horizontal_input_pushes_nothing_and_vertical_is_unchanged() {
+        let step = step(&IRON, state(1_000), input(true), 0.0);
+        assert_eq!(step.velocity_xz, None);
+        assert_eq!(velocity(step), 0.3);
+    }
+
+    #[test]
+    fn an_empty_tank_pushes_nothing_horizontally() {
+        let empty = step(&IRON, state(0), horizontal_input(0.0), 0.0);
+        assert_eq!(empty.velocity_xz, None);
+        assert_eq!(empty.velocity_y, None);
+        // The tick that empties the tank does not thrust at all (:51).
+        let last = step(&IRON, state(100), horizontal_input(0.0), 0.0);
+        assert_eq!(last.velocity_xz, None);
+        assert_eq!(last.velocity_y, None);
+    }
+
+    #[test]
+    fn fall_flying_pushes_nothing_horizontally_but_still_thrusts_vertically() {
+        // `PlayerTickHandler.java:72`: no sideways move while fall-flying.
+        let mut input = horizontal_input(0.0);
+        input.fall_flying = true;
+        let step = step(&IRON, state(1_000), input, 0.0);
+        assert_eq!(step.velocity_xz, None);
+        assert_eq!(velocity(step), 0.3);
+    }
+
+    #[test]
+    fn hover_flight_still_pushes_horizontally() {
+        // Upstream's horizontal block sits inside the same gate as the
+        // hover vertical (`:51-88`): hover airborne with no ascend key
+        // still travels sideways.
+        let mut hovered = state(1_000);
+        hovered.hover = true;
+        let mut input = horizontal_input(0.0);
+        input.up = false;
+        input.on_ground = false;
+        let step = step(&IRON, hovered, input, 0.0);
+        assert_eq!(push_xz(step), [0.0, 0.14]);
+        assert_eq!(velocity(step), -0.075);
+    }
+
+    #[test]
+    fn the_guest_flags_carry_forward_back_left_and_right() {
+        // Pin protocol `play.rs:1466`: forward 1, backward 2, left 4,
+        // right 8 (jump 16 / shift 32 / sprint 64 below).
+        assert_eq!(FLAG_FORWARD, 1);
+        assert_eq!(FLAG_BACK, 2);
+        assert_eq!(FLAG_LEFT, 4);
+        assert_eq!(FLAG_RIGHT, 8);
+        assert_eq!(
+            input_from_flags(1 | 4),
+            Flags {
+                forward: true,
+                left: true,
+                ..Flags::default()
+            }
+        );
+        assert_eq!(
+            input_from_flags(2 | 8 | FLAG_JUMP),
+            Flags {
+                forward: false,
+                back: true,
+                left: false,
+                right: true,
+                up: true,
+                down: false,
+                sprint: false,
+            }
+        );
     }
 }

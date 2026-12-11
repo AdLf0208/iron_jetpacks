@@ -45,6 +45,16 @@
 # `ctl state` ascent vy proves (steady ~0.246/tick, not 0.41); two period
 # taps restore 1.0. If `ctl` cannot send a key, these legs fail loudly
 # rather than falling back silently.
+# The horizontal phase (gap 5): with the engine on and jump held, held
+# forward (`ctl key w down`, sampled by the mod from `key.forward`) must
+# travel sideways at the tier's `speedSide` push per thrust tick — iron
+# 0.14 blocks/tick, sprinting 0.14 x sprintSpeed 1.1, diamond 0.19 — while
+# the no-forward control (jump only) stays put horizontally and rises as
+# before. Parsed `ctl state` x/z over the same sampling window per leg;
+# in hover, forward held with no jump key still travels while altitude
+# holds at the slow hover fall. `SELFTEST=1` inverts the diamond-vs-iron
+# horizontal expectation here, so the run fails on displacement, not on
+# the older tier-rise inversion below it.
 # The item-bar phase sets the tank to 400000/800000 FE, opens the inventory
 # `--offscreen`, screenshots it and parses the bar's foreground run and its
 # black background in the chest slot: width 7 yellow at half charge. After a
@@ -142,6 +152,75 @@ hold_and_sample_vy() { # hold_and_sample_vy PHASE
     done
     ctl key space up >/dev/null
     printf '%s %s' "$(rise "$peak" "$start")" "$vy_max"
+}
+
+feet_x() { ctl state | jq -r '.player.position[0]'; }
+feet_z() { ctl state | jq -r '.player.position[2]'; }
+vel_z() { ctl state | jq -r '.player.velocity[2]'; }
+
+# Back on the arena floor, facing south (yaw 0), healed, keys released.
+horiz_reset() {
+    ctl release >/dev/null 2>&1 || true
+    ctl command "tp @s 0.5 100.5 0.5 0 0" >/dev/null
+    ctl look 0 0 >/dev/null 2>&1 || true
+    sleep 1
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null 2>&1 || true
+    ctl wait 5 >/dev/null
+    local ground=
+    for _ in $(seq 1 40); do
+        ground=$(ctl state | jq -r '.player.on_ground')
+        [ "$ground" = "true" ] && break
+        sleep 0.25
+    done
+    [ "$ground" = "true" ] || fail "the player is not back on the floor for the horizontal leg"
+}
+
+# One horizontal sampling window (10 samples, 0.1 s apart, as the vertical
+# windows). MODE: none (jump only) | forward (jump+w) | sprint (jump+w+ctrl)
+# | hoverfwd (w only, hover holds the altitude). Echoes
+# "dx dz dist rise vy_max vy_min vz_max" from the start position. Cross-leg
+# ratios are asserted on vz_max, not on dist: the window is wall-clock and
+# ctl latency varies run to run (measured: one run's diamond forward
+# travelled 66.4801 blocks against iron's 75.4284 while reaching the
+# higher terminal velocity class), so endpoint displacement ratios between
+# legs minutes apart are variance, not signal. vz_max is the push class.
+horiz_window() { # horiz_window PHASE MODE
+    local phase=$1 mode=$2
+    local x0 z0 y0 x z y v vz peak vy_max=0 vy_min=999 vz_max=0
+    if [ "$mode" = sprint ]; then
+        # Sprint engages only once already moving forward (measured: ctrl+w
+        # from a standstill engaged in the default run — ~2x the forward
+        # leg's per-sample increments — and not in the selftest run, which
+        # stayed at forward class and failed the leg). Walk first, then
+        # sprint, then start the measured window already sprinting.
+        ctl key w down >/dev/null
+        sleep 0.5
+        ctl key ctrl down >/dev/null
+        sleep 0.4
+    fi
+    x0=$(feet_x); z0=$(feet_z); y0=$(feet_y); peak=$y0
+    echo "  $phase start x=$x0 z=$z0 y=$y0 yaw=$(ctl state | jq -r '.player.yaw // "?"')" >&2
+    if [ "$mode" != hoverfwd ]; then ctl key space down >/dev/null; fi
+    if [ "$mode" = forward ] || [ "$mode" = hoverfwd ]; then
+        ctl key w down >/dev/null
+    fi
+    for tick in $(seq 1 10); do
+        sleep 0.1
+        x=$(feet_x); z=$(feet_z); y=$(feet_y); v=$(vel_y); vz=$(vel_z)
+        echo "  $phase t=${tick} x=$x z=$z y=$y vy=$v vz=$vz" >&2
+        peak=$(awk -v p="$peak" -v y="$y" 'BEGIN { print (y > p) ? y : p }')
+        vy_max=$(awk -v m="$vy_max" -v v="$v" 'BEGIN { print (v > m) ? v : m }')
+        vy_min=$(awk -v m="$vy_min" -v v="$v" 'BEGIN { print (v < m) ? v : m }')
+        vz_max=$(awk -v m="$vz_max" -v v="$vz" 'BEGIN { a = v < 0 ? -v : v; print (a > m) ? a : m }')
+    done
+    ctl key space up >/dev/null 2>&1 || true
+    ctl key w up >/dev/null 2>&1 || true
+    ctl key ctrl up >/dev/null 2>&1 || true
+    local dx dz dist
+    dx=$(awk -v a="$x" -v b="$x0" 'BEGIN { print a - b }')
+    dz=$(awk -v a="$z" -v b="$z0" 'BEGIN { print a - b }')
+    dist=$(awk -v a="$dx" -v b="$dz" 'BEGIN { print sqrt(a*a + b*b) }')
+    printf '%s %s %s %s %s %s %s' "$dx" "$dz" "$dist" "$(rise "$peak" "$y0")" "$vy_max" "$vy_min" "$vz_max"
 }
 
 # Hold the jump key and sample the feet for one second; echo the peak.
@@ -459,6 +538,47 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v a="$before_edge" -v b="$released_one" 'BEGIN { exit !(b < a) }' \
         || fail "the held edge did not spend fuel ($before_edge -> $released_one)"
 
+    echo "== horizontal: iron tier, no-forward control, forward, sprint =="
+    # Expected bands, stated before playing, from the tier numbers
+    # (`PlayerTickHandler.java:69-75`, iron speedSide 0.14, sprintSpeed
+    # 1.1): every thrust tick adds 0.14 blocks/tick of velocity along the
+    # facing (0.154 sprinting). The vertical iron window below drains
+    # ~4900 FE = ~41 thrust ticks, so the same window must carry the
+    # forward leg several blocks (assert > 4, z-dominant at yaw 0, vz
+    # class asserted in the diamond legs where the ratios are 1.36/1.8);
+    # the no-forward control must stay under 1 block horizontally and
+    # under vz 0.1 while rising as before (assert rise > 2 blocks).
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    horiz_reset
+    read -r nf_dx nf_dz nf_dist nf_rise nf_vy nf_vymin nf_vz <<<"$(horiz_window horiz-none none)"
+    echo "  iron no-forward control: dx $nf_dx dz $nf_dz dist $nf_dist, rise $nf_rise, vy_max $nf_vy, vz_max $nf_vz"
+    awk -v d="$nf_dist" 'BEGIN { exit !(d < 1.0) }' \
+        || fail "the no-forward control travelled $nf_dist blocks horizontally (dx $nf_dx dz $nf_dz)"
+    awk -v v="$nf_vz" 'BEGIN { exit !(v < 0.1) }' \
+        || fail "the no-forward control reached vz $nf_vz with no forward input"
+    awk -v r="$nf_rise" 'BEGIN { exit !(r > 2.0) }' \
+        || fail "the no-forward control did not rise as before (rose $nf_rise)"
+    horiz_reset
+    read -r fwd_dx fwd_dz fwd_dist fwd_rise fwd_vy fwd_vymin fwd_vz <<<"$(horiz_window horiz-forward forward)"
+    echo "  iron forward: dx $fwd_dx dz $fwd_dz dist $fwd_dist, rise $fwd_rise, vy_max $fwd_vy, vz_max $fwd_vz"
+    awk -v d="$fwd_dist" 'BEGIN { exit !(d > 4.0) }' \
+        || fail "forward flight at iron speedSide 0.14 travelled only $fwd_dist blocks in the window"
+    awk -v dz="$fwd_dz" -v dx="$fwd_dx" 'BEGIN { a = dx < 0 ? -dx : dx; exit !(dz > 2*a && dz > 0) }' \
+        || fail "forward flight is not z-dominant at yaw 0 (dx $fwd_dx dz $fwd_dz)"
+    horiz_reset
+    read -r spr_dx spr_dz spr_dist spr_rise spr_vy spr_vymin spr_vz <<<"$(horiz_window horiz-sprint sprint)"
+    echo "  iron sprint: dx $spr_dx dz $spr_dz dist $spr_dist, rise $spr_rise, vy_max $spr_vy, vz_max $spr_vz"
+    # Class check only here: iron's sprintSpeed is 1.1, inside this
+    # window's run-to-run variance (the unengaged selftest run measured
+    # sprint 59.8163 vs forward 70.1011 — kept as e2e-selftest-attempt1).
+    # The multiplier proof is the diamond sprint leg below (1.8x).
+    awk -v s="$spr_dist" 'BEGIN { exit !(s > 4.0) }' \
+        || fail "sprint flight travelled only $spr_dist blocks in the window (sprintSpeed class 0.154/tick)"
+    horiz_reset
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+
     echo "== tiers: the jetpack_id component selects capacity, speed and drain =="
     # The earlier flight legs left the player at low health; a tier-window
     # fall would kill them and clear the chest slot before the query.
@@ -529,6 +649,37 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     dia_full=$(messages | grep '30000000 / 30000000 FE, engine on' | head -1 || true)
     echo "  diamond fuel query: ${dia_full:-none}"
     [ -n "$dia_full" ] || fail "the fuel query does not report the diamond capacity: ${dia_full:-none}"
+    echo "== horizontal: diamond forward vs the iron forward leg =="
+    # Diamond speedSide 0.19/tick against iron 0.14 in the same window
+    # shape: displacement must clear the iron leg by its 1.36x accel
+    # ratio (assert > x1.15). SELFTEST inverts this expectation, so the
+    # selftest run fails here on displacement.
+    horiz_reset
+    read -r diah_dx diah_dz diah_dist diah_rise diah_vy diah_vymin diah_vz <<<"$(horiz_window horiz-diamond forward)"
+    echo "  diamond forward: dx $diah_dx dz $diah_dz dist $diah_dist, rise $diah_rise, vy_max $diah_vy, vz_max $diah_vz"
+    if [ "${SELFTEST:-0}" = 1 ]; then
+        echo "  SELFTEST=1: inverting the horizontal expectation (diamond must not out-run iron)"
+        awk -v d="$diah_vz" -v i="$fwd_vz" 'BEGIN { exit !(d <= i * 1.05) }' \
+            || fail "SELFTEST horizontal inversion: diamond vz_max $diah_vz vs iron forward vz_max $fwd_vz (expected at most the iron class; travelled $diah_dist vs $fwd_dist blocks)"
+    fi
+    awk -v d="$diah_vz" -v i="$fwd_vz" 'BEGIN { exit !(d > i * 1.15) }' \
+        || fail "diamond forward vz_max $diah_vz is not past the iron forward leg $fwd_vz at speedSide 0.19 vs 0.14 (travelled $diah_dist vs $fwd_dist blocks)"
+    awk -v d="$diah_dist" 'BEGIN { exit !(d > 4.0) }' \
+        || fail "diamond forward travelled only $diah_dist blocks in the window"
+    echo "== horizontal: diamond sprint vs diamond forward (sprintSpeed 1.8) =="
+    horiz_reset
+    read -r dias_dx dias_dz dias_dist dias_rise dias_vy dias_vymin dias_vz <<<"$(horiz_window horiz-diamond-sprint sprint)"
+    echo "  diamond sprint: dx $dias_dx dz $dias_dz dist $dias_dist, rise $dias_rise, vy_max $dias_vy, vz_max $dias_vz"
+    awk -v s="$dias_vz" -v f="$diah_vz" 'BEGIN { exit !(s > f * 1.3) }' \
+        || fail "diamond sprint vz_max $dias_vz is not past diamond forward $diah_vz at sprintSpeed 1.8 (0.342/tick; travelled $dias_dist vs $diah_dist blocks)"
+    # Distance is a class check only: measured cross-window ratios are
+    # wall-clock variance (one run: diamond sprint 202.323 blocks vs
+    # diamond forward 200.223 across two windows, at vz_max 3.793 vs
+    # 2.111 — the 1.8x sprintSpeed class in velocity, kept as
+    # e2e-attempt3-dist-ratios.log).
+    awk -v s="$dias_dist" 'BEGIN { exit !(s > 4.0) }' \
+        || fail "diamond sprint travelled only $dias_dist blocks in the window"
+    horiz_reset
     read -r dia_rise dia_vymax <<<"$(hold_and_sample_vy tier-diamond)"
     ctl command "tp @s 0.5 100.5 0.5" >/dev/null
     sleep 1
@@ -627,6 +778,17 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v a="$hover_fuel_before" -v b="$hover_fuel_after" 'BEGIN { exit !(b < a) }' \
         || fail "hovering did not drain fuel ($hover_fuel_before -> $hover_fuel_after)"
     echo "  hover drained fuel $hover_fuel_before -> $hover_fuel_after"
+
+    echo "== hover + forward: sideways travel while hover holds altitude =="
+    ctl command "tp @s 0.5 125 0.5 0 0" >/dev/null
+    ctl look 0 0 >/dev/null 2>&1 || true
+    sleep 2
+    read -r hov_dx hov_dz hov_dist hov_rise hov_vy hov_vymin hov_vz <<<"$(horiz_window hover-forward hoverfwd)"
+    echo "  hover+forward: dx $hov_dx dz $hov_dz dist $hov_dist, vy_min $hov_vymin, vz_max $hov_vz"
+    awk -v v="$hov_vymin" 'BEGIN { exit !(v > -0.45) }' \
+        || fail "hover with forward held did not hold altitude: vy_min $hov_vymin"
+    awk -v d="$hov_dist" 'BEGIN { exit !(d > 3.0) }' \
+        || fail "hover with forward held travelled only $d blocks horizontally at speedSide 0.14"
 
     echo "== hover-off control: the same fall from the same height is free fall =="
     ctl chat "/ironjetpacks hover off" >/dev/null
@@ -807,7 +969,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; tiers: diamond rose $dia_rise vs iron $iron_rise in the same window, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE, an unknown tier name and an unknown tier component were refused; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; tiers: diamond rose $dia_rise vs iron $iron_rise in the same window, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE, an unknown tier name and an unknown tier component were refused; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); horizontal: iron forward travelled $fwd_dist blocks (dx $fwd_dx dz $fwd_dz, vz_max $fwd_vz) vs the no-forward control $nf_dist (vz_max $nf_vz), iron sprint $spr_dist at sprintSpeed 1.1 (vz_max $spr_vz), diamond forward $diah_dist at speedSide 0.19 (vz_max $diah_vz), diamond sprint $dias_dist at sprintSpeed 1.8 (vz_max $dias_vz), hover+forward $hov_dist at vy_min $hov_vymin; the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi

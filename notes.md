@@ -1140,19 +1140,181 @@ per-tier recipes `not ported` (gap 6); horizontal flight `not ported`
 > the tier-speed assertion. 46 unit tests (6 new); prior
 > flight/tank/hover/throttle/bar legs green.
 
+## Horizontal flight (2026-12-11, version 0.2.5) — gap 5 closed
+
+Gap 5 (*"Horizontal flight deferred; vertical only."*) is **closed** at
+pin `11cd443`. No publishing in this slice (the orchestrator appends to
+PR #1968).
+
+### Gate: pin surfaces, measured first (nothing blocked)
+
+| Piece | Verdict | Evidence |
+|---|---|---|
+| x/z `Entity.push` host write | present | `EntityRef::push` (generated `mod_api_generated_host.rs:1315`, "Adds `delta` to the entity's velocity (`Entity.push`)"); the y-only precedent at `src/lib.rs:388-393` now carries `[push_x, delta, push_z]` in one call |
+| Guest `player_input` flags 1/2/4/8 | present | pin protocol `crates/horizon-protocol/src/packets/play.rs:1466`: "Input flags: forward 1, backward 2, left 4, right 8, jump 16, shift 32, sprint 64"; hook generated `:4639-4641` |
+| Facing/yaw read | present | `EntityRef::rotation` (generated host `:569`, yaw/pitch degrees) |
+| Crouching read | present | `EntityRef::is_crouching` (generated host `:957`) |
+| Fall-flying gate | present | `LivingRef::is_gliding` (generated host `:2832`) for upstream `isFallFlying` |
+| moveRelative rotation | measured | pin `horizon-world/src/living_air.rs:60-68`: `x·cos(yaw) − z·sin(yaw)`, `z·cos(yaw) + x·sin(yaw)` |
+| Host WASD keys | present | `client_tick_pre` samples `host.mapping("key.forward"/"key.back"/"key.left"/"key.right")` beside jump/sneak (`src/lib.rs`); `ctl key w/ctrl` per `horizon-ctl-commands.md:75` |
+
+Guest honesty (gap 7 unchanged): the flags decode is unit-tested; no
+second client exists in the harness, so guest horizontal flight is
+**not** claimed in game — only the host is driven and proven.
+
+### Upstream rules, re-derived
+
+Source: `BlakeBr0/IronJetpacks` branch `26.1` at
+`9afa24ab9e26da3648cb5484ce2b2bd02b374c01` (shallow clone to scratch,
+deleted after recording — same commit as the tiers slice).
+`ModJetpacks.java:27-41` (`setStats` order `Jetpack.java:76`);
+`PlayerTickHandler.java:69-88` inside the same energy gate as vertical
+thrust (`:51`): `speedSideways = (crouching ? speedSide·0.5 :
+speedSide)·throttle`; `speedForward = (sprinting ?
+speedSideways·sprintSpeed : speedSideways)·throttle`; forward
+`(0,0,speedForward)`, back `(0,0,−speedSideways·0.8)`, left
+`(speedSideways,0,0)`, right `(−speedSideways,0,0)` via `moveRelative`,
+skipped while fall-flying. Fuel: the one per-tick extraction already
+charged on a thrusting tick — horizontal adds no extra burn upstream,
+and none here.
+
+| Tier id | speedSide | sprintSpeed |
+|---|---:|---:|
+| `ironjetpacks:wood` | 0.06 | 1.0 |
+| `ironjetpacks:stone` | 0.08 | 1.0 |
+| `ironjetpacks:copper` | 0.10 | 1.05 |
+| `ironjetpacks:iron` | 0.14 | 1.1 |
+| `ironjetpacks:gold` | 0.15 | 1.5 |
+| `ironjetpacks:diamond` | 0.19 | 1.8 |
+| `ironjetpacks:emerald` | 0.21 | 2.0 |
+| `ironjetpacks:creative` | 0.21 | 2.0 |
+| `ironjetpacks:bronze` | 0.14 | 1.1 |
+| `ironjetpacks:silver` | 0.15 | 1.3 |
+| `ironjetpacks:steel` | 0.155 | 1.5 |
+| `ironjetpacks:electrum` | 0.17 | 1.6 |
+| `ironjetpacks:invar` | 0.15 | 1.5 |
+| `ironjetpacks:platinum` | 0.193 | 1.8 |
+
+Deviations, recorded:
+
+- **Throttle twice on forward, preserved.** Upstream :69-70 multiplies
+  throttle into `speedSideways` and again into `speedForward`, so
+  forward flight scales with throttle² and sideways with throttle¹.
+  Kept faithfully (unit-pinned); at the default throttle 1.0 the two
+  are identical, which is every in-game leg here. Recorded as an
+  upstream quirk retained, not a defect fixed this slice.
+- **Sprint source.** Upstream's forward multiplier reads
+  `Player.isSprinting()` (:70) while its vertical multiplier reads the
+  held sprint key (:53); the port's one `Input.sprint` already ORs the
+  guest flag with the entity reading (host: entity only) since slice 2,
+  and the horizontal rule reads that same field.
+- **Crouching is the pose, not the sneak key.** The glue reads
+  `is_crouching` (upstream `isCrouching`), so held sneak in the air
+  halves the push only when the pose actually crouches.
+- **Guest directions decode but are unproven in game** (gap 7): flags
+  1/2/4/8 now fill `Input.forward/back/left/right` for a guest exactly
+  as the host sample does; no second client drove one.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `horizontal/`)
+
+`BUILD_LOCAL` unset for test/lint/build/check/fits (remote-forwarded);
+scoped local steps, as prior slices required: the launcher game build
+(`launcher-game.sh build`, exported game under `~/.cache/horizon-e2e`)
+and both e2e legs (`BUILD_LOCAL=1`, same reason).
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` (red first) | 101 → 0 | `red-test.log`: 35 errors before the fields existed; `test-final.log`: **57 passed** (46 prior + 11 horizontal; the guest-flags test now expects the direction bits) |
+| `cargo fmt` + `fmt --check` + `clippy --all-targets --offline -- -D warnings` | 0 | `lint.log`: 0 warnings |
+| `cargo horizon-mod build` ×2 | 0, 0 | `build1.log`/`build2.log`: byte-identical (copied from `target/horizon-mod/` to the port root in the same lease) |
+| `cargo horizon-mod check` (+JSON) + `fits` | 0 | `check.log`: 0.2.5, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0, FITS_EXIT:0 |
+| `verify-sdk-package.py ironjetpacks` | 0 | `verify.log`: 1/1 verified |
+
+Package: `ironjetpacks.hmod` in the port root, **46,541 B**, SHA-256
+`276335ab436c1c984894e3d20c727509177ff56e888e8a8f1582cb42fa2ea61a`,
+44 entries, unsigned, no packed `Cargo.lock`.
+
+### In-game proof at `11cd443` (`horizontal/e2e-default.log`, PASS + `EXIT:0`)
+
+Launcher game `native-11cd443-bb0b5181b1c4` (0.2.5). All values parsed
+from `ctl state` positions/velocities; every horizontal leg starts at
+`x=0.5, z=0.5`, yaw 0 (south), engine on, charged:
+
+- **Prior legs green:** unmodded control refuses the id; controls rose
+  1.24919/1.17676/1.2522; charged flight rose 10.5067, tank to 796040;
+  diamond vertical 23.8919 vs iron 10.1763; hover/throttle/bar legs
+  green (hover vy_min −0.2897 vs −0.9657 off; bar 7→6 GUI px).
+- **No-forward control:** jump only — dx 0, dz 0, dist **0**,
+  vz_max **0**, rise 15.3726 (vertical unchanged).
+- **Iron forward** (jump+w): dist **64.7085** (dx 0, dz 64.7085),
+  vz_max **1.5388**.
+- **Iron sprint** (jump+w+ctrl, sprint engaged while moving): dist
+  67.4357, vz_max **1.6872** = 1.10× forward — iron's `sprintSpeed`
+  class (0.154/tick accel).
+- **Diamond forward:** dist 74.8821, vz_max **2.0861** = 1.36× iron —
+  the `speedSide` ratio 0.19/0.14.
+- **Diamond sprint:** dist 155.93, vz_max **3.7756** = 1.81× diamond
+  forward — `sprintSpeed` 1.8 class (0.342/tick).
+- **Hover+forward:** dist 69.4669 at vz_max 1.5440 (iron class) while
+  vy_min held at **−0.4355** (slow hover, sampled-lag band as before):
+  sideways travel does not break hover altitude.
+- **SELFTEST** (`horizontal/e2e-selftest.log`): inverts the
+  diamond-vs-iron vz expectation → `FAIL: SELFTEST horizontal
+  inversion: diamond vz_max 2.0835 vs iron forward vz_max 1.5197`,
+  `EXIT:1`.
+
+Harness attempts kept as evidence (no product change for any): attempt
+1 (`e2e-selftest-attempt1-sprint-race.log`) — ctrl+w from a standstill
+did not engage sprint (59.8163 vs forward 70.1011); the window now
+engages sprint while moving before measuring. Attempts 2–3
+(`e2e-attempt2-dist-ratios.log`, `e2e-attempt3-dist-ratios.log`) —
+cross-window endpoint-distance ratios are wall-clock variance (one
+run: diamond sprint 202.323 blocks vs diamond forward 200.223 at
+vz_max 3.793 vs 2.111); cross-leg ratios assert on vz_max, distances
+are class checks.
+
+This run is `--offscreen` for the bar screenshots; the horizontal
+claims are parsed `ctl state` values only, no visual claim.
+
+### Gaps after this slice
+
+Gap 5 is closed (per-tier `speedSide`/`sprintSpeed`, host WASD push
+along facing, sprint multiplier, crouch half, hover interaction;
+guest flags decode unit-tested). Gaps 6–7 stay open, unclaimed:
+(6) recipes flattened to the iron-tier chain (no per-tier crafting or
+upgrade recipes), (7) guest flight untested (no second client).
+Coverage: horizontal/tier/vertical/tank/bar/hover/throttle `tested`
+this run; per-tier recipes `not ported` (gap 6); guest flight
+`blocked(no-second-client)` (gap 7).
+
+### Changelog for 0.2.5
+
+> Horizontal flight at pin `11cd443`: held WASD now pushes the flying
+> player along their facing at the worn tier's `speedSide` (sprinting
+> multiplies forward flight by `sprintSpeed`, crouching halves it,
+> gliding suppresses it), inside the same fuel gate as vertical thrust.
+> Proven in game with parsed x/z and velocity: iron forward travelled
+> 64.7085 blocks at vz_max 1.5388 vs the no-forward control's 0;
+> diamond forward vz_max 2.0861 (1.36× iron, the 0.19/0.14 ratio) and
+> diamond sprint vz_max 3.7756 (1.81×, sprintSpeed 1.8); hover held
+> altitude (vy_min −0.4355) while travelling 69.4669 blocks sideways;
+> `SELFTEST=1` inverts the diamond-vs-iron velocity expectation.
+> 57 unit tests (11 new); prior legs green.
+
 ## Next slice
 
-Gap 5, verbatim: *"Horizontal flight deferred; vertical only."* Gate
-first on the pin: can the server tick write/read horizontal velocity
-for the host player (the vertical path already uses `Entity.push` with
-a y-only delta at `src/lib.rs:388-393` — gate whether an x/z delta
-lands the same way, and what a guest gets from `player_input` flags
-1/2/4/8)? The tier table now carries every tier's `speedSide` and
-`sprintSpeed` in upstream (`ModJetpacks.java:27-41`), so the runtime
-gains those two fields beside the vertical ones. It fits the logic
-tier (same item + tick path). In-game proof: worn jetpack, ascend +
-forward held, assert parsed x/z displacement at the tier's
-`speedSide` against the no-forward control from the same height, sprint
-at `sprintSpeed`, and fail under `SELFTEST` inversion. If the
-host/guest horizontal write surface is absent, record
-`blocked(<symbol>)` with grep evidence and keep 0.2.4 green.
+Gap 6, verbatim: *"Recipes flattened to the iron-tier chain."* Gate
+first on what the pin's content format can carry: the upstream 26.1
+recipes are generated per tier (`DynamicRecipeManager`: strap + coil →
+cell, + furnace → thruster, 3 cells → capacitor, then the jetpack;
+non-lowest tiers are `JetpackUpgradeRecipe` over the previous tier
+with a `jetpack_id`-bearing ingredient). Now that every stack carries
+`ironjetpacks:jetpack_id` (0.2.4), the slice is: per-tier component
+items or stamped outputs for all 14 recipe chains, proven by crafting
+each family in game (ingredients consumed, stamped tier component on
+the output) under the parity rule. It fits the logic tier (same item +
+existing component). If the content format cannot express a
+component-bearing ingredient or the upgrade recipe, record
+`blocked(<symbol>)` with grep evidence and keep 0.2.5 green.
