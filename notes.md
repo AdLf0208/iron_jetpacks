@@ -220,7 +220,7 @@ sources are the 12,496-byte bundle above.
    keybinds and the in-game HUD are deferred. The engine toggle exists only as
    the chat command, not as a keybind.
 
-Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
 
 ## Verification results (2026-11-07, pin `41f822b6`)
 
@@ -658,3 +658,97 @@ sources: byte-identical. `unzip -p ironjetpacks.hmod src/runtime.rs | sha256sum`
 > the content ships inside the same `.hmod` (`assets/`, `data/`); the MIT notice now carries
 > BlakeBr0's upstream copyright beside the port's. `runtime.rs` and its 29 tests unchanged.
 > Version 0.2.0.
+
+## Recut to pin `11cd443` (2026-12-11, version 0.2.1) — gap #1 closed
+
+Old-pin (`0b14f8a`) package and evidence above are **historical**: that pin's
+SDK assets answer 404, so 0.2.0 could not be rebuilt. This recut re-pins to
+Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` (strictly additive delta) and gives
+the port its first in-game run at a launcher-capable pin. No publishing in
+this slice.
+
+- **Repin:** `ports/tools/repin-port.sh ironjetpacks --bump patch --apply`
+  (dry-run first; logs in `ports/_shared/evidence/ironjetpacks/repin-11cd443/`).
+  Manifest `0.2.0 → 0.2.1`, `[native] horizon 0b14f8a… → 11cd443…`; `Cargo.toml`
+  version bumped to match. `src/runtime.rs` is **byte-identical**
+  (SHA-256 `6b83a735672c55425eda6c0be11eb8006b9e59fdedd06d378acd8e54f0a28378`,
+  inside the package too) and `src/lib.rs` needed **no** glue change — the
+  launcher compiled the unchanged glue against the 11cd443 SDK in 9 s.
+  No TDD-red fix was forced; there is no new port defect to record.
+- **Harness change (not product code):** `tools/e2e.sh` gained an unmodded
+  `CONTROL_GAME` leg (the same Nightly without the package must refuse the
+  id) and a `SELFTEST=1` alias for the existing `NO_JETPACK=1` counterfactual.
+- **Stale logs:** `find ports/_shared/evidence/ironjetpacks -size 0` found
+  none; nothing was regenerated or renamed for staleness.
+
+### Ladder (all through `ports/tools/build-slot.sh`, logs in `repin-11cd443/`)
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` | 0 | `sdk-test.log`: 29 passed, 0 failed |
+| `cargo fmt --check` | 0 | `fmt.log` |
+| `cargo clippy --all-targets --offline -- -D warnings` | 0 | `clippy.log`: 0 warnings |
+| `cargo horizon-mod build` ×2 | 0, 0 | `build1.log`/`build2.log`: **byte-identical**, no packed `Cargo.lock` |
+| `cargo horizon-mod check` | 0 | `check.log`: `ironjetpacks 0.2.1 (native-mod, format native-1/11cd443…/e59da909…, for 26.3)`, CHECK_EXIT:0, JSON ok |
+| `cargo horizon-mod fits … --build 11cd443…` | 0 | `fits.log`: `11cd443  made for`, FITS_EXIT:0 |
+| `verify-sdk-package.py ironjetpacks` | 0 | `verify.log`: 1/1 verified, all checks ok |
+
+Package: `ironjetpacks.hmod` in the port root, **33,948 B**, SHA-256
+`4dac6435d7df38d859ee9f8ed77a22d85a53ca23003d2e0d212b036803334f91`, 44 entries.
+
+### In-game proof at `11cd443` (launcher-built game, `repin-11cd443/e2e-default.log`)
+
+`launcher-game.sh build ironjetpacks` → `native-11cd443-290c4d4b9ebc`
+(engine-on jetpack 0.2.1 on nightly-2026-12-06-11cd443), then
+`BUILD_LOCAL=1 build-slot.sh e2e` (local: the exported game lives under
+`~/.cache/horizon-e2e`, which the remote runner cannot address). Parsed
+`ctl` values, `PASS` + `EXIT:0`:
+
+- **Unmodded control:** `item replace … with ironjetpacks:jetpack` answers
+  `Unknown item 'ironjetpacks:jetpack'`, chest stack `{"item":null,...}`.
+- **Controls (same held jump):** no-jetpack, fresh empty tank and
+  engine-off-with-full-tank each rose **1.17676** blocks.
+- **Flight:** charged + engine on rose **12.7719** blocks (feet 100 → 112.77,
+  vy 0.24019122728358144 per sample); tank drained on the item
+  800000 → **795080** (query and chest-stack `horizon_energy:795080` agree);
+  key released → fuel held at **793880**, vy −0.0784; empty tank with engine
+  on rose only 1.17676. Health after landing 9.0.
+- **Counterfactual** (`SELFTEST=1`, `e2e-selftest.log`): jetpack removed
+  before the flight phase → rose only 1.17676 → `FAIL` + `EXIT:1`.
+
+This run is headless (`--headless`, no screenshot): there is **no rendered
+frame to inspect**, so no visual/HUD claim is made; all assertions are the
+parsed `ctl state`/`inventory`/`messages` values above, and the flight
+mechanism is proven by the differential controls plus the inverted selftest.
+
+### Gaps after the recut
+
+Gap #1 (*"No in-game run at `0b14f8a`…"*) is **closed** by the leg above.
+Gaps 2–7 from "Gaps after the migration" **stay open, unclaimed**: (2) no
+HUD/item bar for the item tank, (3) hover/throttle keybinds not wired,
+(4) one item fixed to the iron tier, (5) horizontal flight deferred,
+(6) recipes flattened to the iron-tier chain, (7) guest flight untested
+(no second client).
+
+### Changelog for 0.2.1
+
+> Re-cut at pin `11cd443` (mixins `e59da909`, `api = "0.2"`): manifest and
+> Cargo version 0.2.1. No behaviour change — `runtime.rs` byte-identical,
+> glue unchanged. First in-game proof at this pin: charged engine-on jetpack
+> rose 12.7719 blocks (tank 800000 → 795080 on the chest stack) vs 1.17676
+> for every disabled control; the unmodded control refuses the item id;
+> `SELFTEST=1` fails as required.
+
+## Next slice
+
+Gap 2, verbatim: *"No HUD/item bar for the item tank; the charge is visible
+through `/ironjetpacks fuel`."* Wire the item bar (`item_bar`) so the worn
+jetpack stack shows its charge fraction. It fits the logic tier (same
+tick/command path, no new tier surface). In-game proof: equip a jetpack at a
+known charge (e.g. `/ironjetpacks fuel 400000`), take an `--offscreen`
+`ctl screenshot` and assert the item-bar pixels/readout correspond to
+400000/800000, then repeat after a flight leg drains the tank and assert the
+bar moved to the parsed `horizon_energy` value; the unmodded control (no
+package) shows no bar for the id. TDD-red first in `runtime.rs` for the
+fraction mapping if any rule is added.

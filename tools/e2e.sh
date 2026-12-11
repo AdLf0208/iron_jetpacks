@@ -26,8 +26,11 @@
 #     the thrust instead of a free-running tick;
 #   * an empty item tank with the engine on must not thrust: the last control,
 #     which isolates the fuel from the engine.
-# `NO_JETPACK=1` removes the chest item before the flight phase: the same
-# assertion must then fail, proving the check can fail.
+# `NO_JETPACK=1` (alias `SELFTEST=1`) removes the chest item before the flight
+# phase: the same assertion must then fail, proving the check can fail.
+# `CONTROL_GAME`, when set by launcher-game.sh's env block, is the same Nightly
+# without this package: `item replace … with ironjetpacks:jetpack` must be
+# refused there (Unknown item), proving the id comes from the package.
 #
 # The SDK package is one flat `.hmod`: the code in src/ and the content in
 # assets/ and data/. A native package is compiled and installed by the
@@ -41,11 +44,14 @@ CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/ironjetpacks
 # The control binary comes from the SDK's own build; GAME must be built by the
 # launcher with this package installed (see the header).
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-1d63e0a5/horizon-ctl}
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-11cd443/horizon-ctl}
 GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/tmp/opencode/ironjetpacks-e2e.sock}
 WORLD=IronJetpacksE2E
+# SELFTEST is the campaign-standard name for the counterfactual leg.
+if [ "${SELFTEST:-0}" = 1 ]; then NO_JETPACK=1; export NO_JETPACK; fi
+CONTROL_REFUSED=none
 
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
 [ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
@@ -151,6 +157,34 @@ arena() {
     [ "$(ctl state | jq -r '.player.flying')" = "false" ] || fail "the player starts flying"
     echo "  start y=$(feet_y) health=$(health)"
 }
+
+# Unmodded control: the same Nightly without the package must refuse the id.
+if [ -n "${CONTROL_GAME:-}" ] && [ -x "${CONTROL_GAME:-}" ]; then
+    echo "== control: unmodded game refuses ironjetpacks:jetpack =="
+    SAVED_GAME=$GAME
+    GAME=$CONTROL_GAME
+    launch
+    ctl command "gamemode survival @s" >/dev/null || true
+    ctl wait 2
+    control_reply=$(ctl command "item replace entity @s armor.chest with ironjetpacks:jetpack" 2>&1 || true)
+    echo "  control item reply: $control_reply"
+    ctl wait 2
+    control_chest=$(chest_stack)
+    echo "  control chest stack: $control_chest"
+    case "$control_reply" in
+        *"Unknown item 'ironjetpacks:jetpack'"*)
+            CONTROL_REFUSED=yes ;;
+        *)
+            case "$control_chest" in
+                *ironjetpacks:jetpack*) fail "the unmodded control accepted ironjetpacks:jetpack" ;;
+                *) CONTROL_REFUSED=yes ;;
+            esac ;;
+    esac
+    echo "  control refused the jetpack id: $CONTROL_REFUSED"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    GAME=$SAVED_GAME
+fi
 
 echo "== launch (high Overworld, cheats on so a level-2 mod command runs) =="
 launch
@@ -312,8 +346,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; unmodded control refused the jetpack id: $CONTROL_REFUSED"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi
-echo "EXIT:0"
