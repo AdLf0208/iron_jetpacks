@@ -1,6 +1,6 @@
 id = "ironjetpacks"
 name = "Iron Jetpacks"
-version = "0.2.5"
+version = "0.2.6"
 description = """Iron Jetpacks for Horizon: one jetpack item whose ironjetpacks:jetpack_id component selects
 among the fourteen upstream tiers, with a powered flight model and an item-backed tank.
 Worn in the chest slot it lifts the player while jump is held and the engine is on; each tier flies

@@ -1,0 +1,59 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "M": "#c:ingots/invar",
+    "C": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:capacitor",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:invar"
+      }
+    },
+    "J": {
+      "type": "neoforge:compound",
+      "children": [
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:bronze"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:iron"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:silver"
+          }
+        }
+      ]
+    },
+    "T": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:thruster",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:invar"
+      }
+    }
+  },
+  "pattern": [
+    "MCM",
+    "MJM",
+    "T T"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:jetpack",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:invar"
+    }
+  }
+}

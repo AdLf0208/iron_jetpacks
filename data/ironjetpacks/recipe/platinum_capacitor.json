@@ -1,0 +1,26 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "#c:ingots/platinum",
+    "E": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:cell",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+      }
+    }
+  },
+  "pattern": [
+    "MEM",
+    "MEM",
+    "MEM"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:capacitor",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+    }
+  }
+}

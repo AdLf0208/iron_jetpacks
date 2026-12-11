@@ -1,0 +1,45 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "M": "#c:stones",
+    "C": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:capacitor",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:stone"
+      }
+    },
+    "J": {
+      "type": "neoforge:compound",
+      "children": [
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+          }
+        }
+      ]
+    },
+    "T": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:thruster",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:stone"
+      }
+    }
+  },
+  "pattern": [
+    "MCM",
+    "MJM",
+    "T T"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:jetpack",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:stone"
+    }
+  }
+}

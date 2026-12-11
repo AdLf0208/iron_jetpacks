@@ -1,0 +1,52 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "M": "#c:gems/emerald",
+    "C": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:capacitor",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:emerald"
+      }
+    },
+    "J": {
+      "type": "neoforge:compound",
+      "children": [
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:diamond"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+          }
+        }
+      ]
+    },
+    "T": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:thruster",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:emerald"
+      }
+    }
+  },
+  "pattern": [
+    "MCM",
+    "MJM",
+    "T T"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:jetpack",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:emerald"
+    }
+  }
+}

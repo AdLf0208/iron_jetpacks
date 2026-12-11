@@ -2,8 +2,8 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
+    "M": "#c:ingots/iron",
     "C": "ironjetpacks:advanced_coil",
-    "M": "minecraft:iron_ingot",
     "R": "minecraft:redstone"
   },
   "pattern": [
@@ -13,6 +13,9 @@
   ],
   "result": {
     "count": 1,
-    "id": "ironjetpacks:cell"
+    "id": "ironjetpacks:cell",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:iron"
+    }
   }
 }

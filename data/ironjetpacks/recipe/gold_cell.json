@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "#c:ingots/gold",
+    "C": "ironjetpacks:advanced_coil",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    " R ",
+    "MCM",
+    " R "
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:cell",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:gold"
+    }
+  }
+}

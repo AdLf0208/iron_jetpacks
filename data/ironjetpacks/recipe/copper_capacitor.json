@@ -1,0 +1,26 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "minecraft:copper_ingot",
+    "E": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:cell",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:copper"
+      }
+    }
+  },
+  "pattern": [
+    "MEM",
+    "MEM",
+    "MEM"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:capacitor",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:copper"
+    }
+  }
+}

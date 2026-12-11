@@ -1,0 +1,34 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "M": "#minecraft:planks",
+    "C": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:capacitor",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+      }
+    },
+    "S": "ironjetpacks:strap",
+    "T": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:thruster",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+      }
+    }
+  },
+  "pattern": [
+    "MCM",
+    "MSM",
+    "T T"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:jetpack",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+    }
+  }
+}

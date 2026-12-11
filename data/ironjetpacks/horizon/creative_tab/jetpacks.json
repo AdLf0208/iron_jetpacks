@@ -3,7 +3,10 @@
   "icon": "ironjetpacks:jetpack",
   "items": [
     "ironjetpacks:strap",
+    "ironjetpacks:basic_coil",
     "ironjetpacks:advanced_coil",
+    "ironjetpacks:elite_coil",
+    "ironjetpacks:ultimate_coil",
     "ironjetpacks:cell",
     "ironjetpacks:thruster",
     "ironjetpacks:capacitor",

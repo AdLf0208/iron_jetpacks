@@ -1,0 +1,66 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "M": "#c:ingots/platinum",
+    "C": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:capacitor",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+      }
+    },
+    "J": {
+      "type": "neoforge:compound",
+      "children": [
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:electrum"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:gold"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:invar"
+          }
+        },
+        {
+          "type": "neoforge:components",
+          "items": "ironjetpacks:jetpack",
+          "components": {
+            "ironjetpacks:jetpack_id": "ironjetpacks:steel"
+          }
+        }
+      ]
+    },
+    "T": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:thruster",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+      }
+    }
+  },
+  "pattern": [
+    "MCM",
+    "MJM",
+    "T T"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:jetpack",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:platinum"
+    }
+  }
+}

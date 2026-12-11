@@ -55,6 +55,12 @@
 # holds at the slow hover fall. `SELFTEST=1` inverts the diamond-vs-iron
 # horizontal expectation here, so the run fails on displacement, not on
 # the older tier-rise inversion below it.
+# The recipe phase (gap 6, tools/craft_check.py, this run before the
+# flight legs so SELFTEST=1 fails there first): crafts the wood chain and
+# its self jetpack, the wood->copper and copper->iron upgrades (iron chain
+# ingredients), with wrong-tier-cell and wrong-centre controls crafting
+# nothing; every taken result's parsed ironjetpacks:jetpack_id must equal
+# its tier and its pattern ingredients must be consumed.
 # The item-bar phase sets the tank to 400000/800000 FE, opens the inventory
 # `--offscreen`, screenshots it and parses the bar's foreground run and its
 # black background in the chest slot: width 7 yellow at half charge. After a
@@ -406,6 +412,14 @@ fi
 echo "== launch (high Overworld, cheats on so a level-2 mod command runs) =="
 launch
 arena
+
+echo "== recipes: per-tier chains and upgrades crafted in a table =="
+craft_out=$(python3 "$PORT/tools/craft_check.py" "$SOCK" "$CTL" "${SELFTEST:-0}" 2>&1) \
+    || { echo "$craft_out"; fail "the recipe craft check failed"; }
+echo "$craft_out"
+craft_verdict=$(echo "$craft_out" | grep '^CRAFT OK' || true)
+[ -n "$craft_verdict" ] || fail "the recipe craft check printed no CRAFT OK verdict"
+echo "  $craft_verdict"
 
 echo "== control: no jetpack (disabled), jump held =="
 ctl command "item replace entity @s armor.chest with minecraft:air"
@@ -969,7 +983,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; tiers: diamond rose $dia_rise vs iron $iron_rise in the same window, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE, an unknown tier name and an unknown tier component were refused; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); horizontal: iron forward travelled $fwd_dist blocks (dx $fwd_dx dz $fwd_dz, vz_max $fwd_vz) vs the no-forward control $nf_dist (vz_max $nf_vz), iron sprint $spr_dist at sprintSpeed 1.1 (vz_max $spr_vz), diamond forward $diah_dist at speedSide 0.19 (vz_max $diah_vz), diamond sprint $dias_dist at sprintSpeed 1.8 (vz_max $dias_vz), hover+forward $hov_dist at vy_min $hov_vymin; the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; tiers: diamond rose $dia_rise vs iron $iron_rise in the same window, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE, an unknown tier name and an unknown tier component were refused; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); horizontal: iron forward travelled $fwd_dist blocks (dx $fwd_dx dz $fwd_dz, vz_max $fwd_vz) vs the no-forward control $nf_dist (vz_max $nf_vz), iron sprint $spr_dist at sprintSpeed 1.1 (vz_max $spr_vz), diamond forward $diah_dist at speedSide 0.19 (vz_max $diah_vz), diamond sprint $dias_dist at sprintSpeed 1.8 (vz_max $dias_vz), hover+forward $hov_dist at vy_min $hov_vymin; the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED; recipes: $craft_verdict"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi

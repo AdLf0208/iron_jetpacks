@@ -1,0 +1,28 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "#c:gems/diamond",
+    "C": "ironjetpacks:elite_coil",
+    "E": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:cell",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:diamond"
+      }
+    },
+    "F": "minecraft:furnace"
+  },
+  "pattern": [
+    "MCM",
+    "CEC",
+    "MFM"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:thruster",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:diamond"
+    }
+  }
+}

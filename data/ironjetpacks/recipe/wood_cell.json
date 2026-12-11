@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "#minecraft:planks",
+    "C": "ironjetpacks:basic_coil",
+    "R": "minecraft:redstone"
+  },
+  "pattern": [
+    " R ",
+    "MCM",
+    " R "
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:cell",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+    }
+  }
+}

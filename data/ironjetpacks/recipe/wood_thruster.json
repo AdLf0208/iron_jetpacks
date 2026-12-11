@@ -1,0 +1,28 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "#minecraft:planks",
+    "C": "ironjetpacks:basic_coil",
+    "E": {
+      "type": "neoforge:components",
+      "items": "ironjetpacks:cell",
+      "components": {
+        "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+      }
+    },
+    "F": "minecraft:furnace"
+  },
+  "pattern": [
+    "MCM",
+    "CEC",
+    "MFM"
+  ],
+  "result": {
+    "count": 1,
+    "id": "ironjetpacks:thruster",
+    "components": {
+      "ironjetpacks:jetpack_id": "ironjetpacks:wood"
+    }
+  }
+}
