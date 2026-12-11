@@ -28,8 +28,12 @@
 #     which isolates the fuel from the engine.
 # `NO_JETPACK=1` removes the chest item before the flight phase: the same
 # assertion must then fail, proving the check can fail. `SELFTEST=1` inverts
-# the hover fall-rate expectation below (and the later item-bar width
-# expectation the default leg asserts), so the hover check must fail first.
+# the tier-speed expectation in the tier phase below (diamond must out-rise
+# iron), so the tier check must fail first. The tier phase stamps
+# `ironjetpacks:diamond` on the worn stack through `/ironjetpacks tier`,
+# reads the component and the 30000000 FE capacity back, and flies the same
+# one-second window as the iron control; an unknown tier name and a stack
+# given an unknown `jetpack_id` component are both refused.
 # The hover/throttle phases (gap 3): `/ironjetpacks hover` puts the
 # `ironjetpacks:hover` component on the worn stack; airborne with no key
 # held the player then settles at the slow hover fall (vy > -0.2/tick,
@@ -117,6 +121,27 @@ fall_sample() { # fall_sample LABEL N
         vmin=$(awk -v a="$vmin" -v b="$v" 'BEGIN { print (b < a) ? b : a }')
     done
     echo "$vmin $y0 $y1"
+}
+
+# Hold the jump key for one second; echo "peak_rise vy_max".
+hold_and_sample_vy() { # hold_and_sample_vy PHASE
+    local phase=$1
+    local start
+    start=$(feet_y)
+    local peak=$start
+    local vy_max=0
+    ctl key space down >/dev/null
+    for tick in $(seq 1 10); do
+        sleep 0.1
+        local y v
+        y=$(feet_y)
+        v=$(vel_y)
+        echo "  $phase t=${tick} y=$y vy=$v" >&2
+        peak=$(awk -v p="$peak" -v y="$y" 'BEGIN { print (y > p) ? y : p }')
+        vy_max=$(awk -v m="$vy_max" -v v="$v" 'BEGIN { print (v > m) ? v : m }')
+    done
+    ctl key space up >/dev/null
+    printf '%s %s' "$(rise "$peak" "$start")" "$vy_max"
 }
 
 # Hold the jump key and sample the feet for one second; echo the peak.
@@ -434,6 +459,134 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v a="$before_edge" -v b="$released_one" 'BEGIN { exit !(b < a) }' \
         || fail "the held edge did not spend fuel ($before_edge -> $released_one)"
 
+    echo "== tiers: the jetpack_id component selects capacity, speed and drain =="
+    # The earlier flight legs left the player at low health; a tier-window
+    # fall would kill them and clear the chest slot before the query.
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null 2>&1 || true
+    ctl wait 5
+    echo "  chest stack before tiering: $(chest_stack)"
+    ctl chat "/ironjetpacks tier" >/dev/null
+    ctl wait 3
+    iron_tier_reply=$(messages | grep 'Iron Jetpacks: tier ironjetpacks:iron' | head -1 || true)
+    echo "  tier query (fresh stack): ${iron_tier_reply:-none}"
+    [ -n "$iron_tier_reply" ] || fail "a fresh jetpack does not report the iron tier: ${iron_tier_reply:-no answer}"
+    # Iron control: the same one-second held-jump window the diamond leg uses.
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    iron_set=$(messages | grep 'fuel set to 800000 / 800000' | head -1 || true)
+    echo "  iron charge reply: ${iron_set:-none}"
+    [ -n "$iron_set" ] || fail "the iron tier did not take a full 800000 FE charge"
+    read -r iron_rise iron_vymax <<<"$(hold_and_sample_vy tier-iron)"
+    # Back on the floor (no fall damage) and healed before the query.
+    ctl command "tp @s 0.5 100.5 0.5" >/dev/null
+    sleep 1
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null 2>&1 || true
+    ctl wait 5
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    iron_after_reply=$(messages | grep 'Iron Jetpacks:' | head -1 || true)
+    iron_after=$(echo "$iron_after_reply" | grep -o '[0-9]* / 800000' | cut -d' ' -f1 || true)
+    [ -n "$iron_after" ] || fail "no iron fuel reading after the control window: ${iron_after_reply:-none}"
+    iron_delta=$((800000 - iron_after))
+    echo "  iron control: rose $iron_rise, vy_max $iron_vymax, drained $iron_delta FE (800000 -> $iron_after)"
+    awk -v r="$iron_rise" 'BEGIN { exit !(r > 2.0) }' || fail "the iron control did not fly in its window (rose $iron_rise)"
+
+    echo "== tiers: an unknown tier name is refused and changes nothing =="
+    ctl chat "/ironjetpacks tier bogus" >/dev/null
+    ctl wait 3
+    bogus_reply=$(messages | grep 'Usage: /ironjetpacks' | head -1 || true)
+    echo "  bogus tier reply: ${bogus_reply:-none}"
+    [ -n "$bogus_reply" ] || fail "an unknown tier name was not refused with the usage reply"
+    ctl chat "/ironjetpacks tier" >/dev/null
+    ctl wait 3
+    still_iron=$(messages | grep 'Iron Jetpacks: tier ironjetpacks:iron' | head -1 || true)
+    [ -n "$still_iron" ] || fail "the refused tier command changed the worn tier: $(chest_stack)"
+    echo "  worn tier unchanged after the refusal: $still_iron"
+
+    echo "== tiers: stamp diamond and fly the same window =="
+    ctl chat "/ironjetpacks tier diamond" >/dev/null
+    ctl wait 3
+    dia_set=$(messages | grep 'tier set to ironjetpacks:diamond' | head -1 || true)
+    echo "  tier set reply: ${dia_set:-none}"
+    [ -n "$dia_set" ] || fail "the tier command did not stamp the diamond tier"
+    echo "  chest stack with diamond: $(chest_stack)"
+    chest_components | grep -q 'ironjetpacks:jetpack_id' \
+        || fail "the chest stack carries no jetpack_id component after stamping: $(chest_stack)"
+    chest_components | grep -q 'ironjetpacks:diamond' \
+        || fail "the chest stack's jetpack_id is not the diamond tier: $(chest_stack)"
+    ctl chat "/ironjetpacks tier" >/dev/null
+    ctl wait 3
+    dia_query=$(messages | grep 'Iron Jetpacks: tier ironjetpacks:diamond' | head -1 || true)
+    echo "  tier query (diamond): ${dia_query:-none}"
+    [ -n "$dia_query" ] || fail "the tier query does not report diamond after stamping"
+    ctl chat "/ironjetpacks fuel 30000000" >/dev/null
+    ctl wait 3
+    dia_charge=$(messages | grep 'fuel set to 30000000 / 30000000' | head -1 || true)
+    echo "  diamond charge reply: ${dia_charge:-none}"
+    [ -n "$dia_charge" ] || fail "the diamond tier did not take its 30000000 FE capacity"
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    dia_full=$(messages | grep '30000000 / 30000000 FE, engine on' | head -1 || true)
+    echo "  diamond fuel query: ${dia_full:-none}"
+    [ -n "$dia_full" ] || fail "the fuel query does not report the diamond capacity: ${dia_full:-none}"
+    read -r dia_rise dia_vymax <<<"$(hold_and_sample_vy tier-diamond)"
+    ctl command "tp @s 0.5 100.5 0.5" >/dev/null
+    sleep 1
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null 2>&1 || true
+    ctl wait 5
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    dia_after_reply=$(messages | grep 'Iron Jetpacks:' | head -1 || true)
+    dia_after=$(echo "$dia_after_reply" | grep -o '[0-9]* / 30000000' | cut -d' ' -f1 || true)
+    [ -n "$dia_after" ] || fail "no diamond fuel reading after the flight window: ${dia_after_reply:-none}"
+    dia_delta=$((30000000 - dia_after))
+    echo "  diamond: rose $dia_rise, vy_max $dia_vymax, drained $dia_delta FE (30000000 -> $dia_after)"
+    if [ "${SELFTEST:-0}" = 1 ]; then
+        echo "  SELFTEST=1: inverting the tier-speed expectation (diamond must not out-rise iron)"
+        awk -v d="$dia_rise" -v i="$iron_rise" 'BEGIN { exit !(d <= i * 1.05) }' \
+            || fail "SELFTEST tier-speed inversion: diamond rose $dia_rise blocks vs iron $iron_rise (expected at most the iron rise)"
+    fi
+    awk -v d="$dia_rise" -v i="$iron_rise" 'BEGIN { exit !(d > i * 1.3 && d > 2.0) }' \
+        || fail "diamond rose $dia_rise blocks, not properly above the iron control $iron_rise at its own speedVert 0.90"
+    awk -v d="$dia_vymax" -v i="$iron_vymax" 'BEGIN { exit !(d > 0.45 && d > i + 0.15) }' \
+        || fail "diamond vy_max $dia_vymax is not above the iron vy_max $iron_vymax at its own speedVert 0.90 (iron cap 0.41)"
+    awk -v d="$dia_delta" -v i="$iron_delta" 'BEGIN { exit !(i > 0 && d > i * 2.5) }' \
+        || fail "diamond drained $dia_delta FE in the window, not properly above iron $iron_delta FE at usage 650 vs 120 FE/t"
+    echo "  tier verdict: diamond rose $dia_rise vs iron $iron_rise, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE"
+
+    echo "== tiers: a stack stamped with an unknown tier id is refused =="
+    bogus_give=$(ctl command "item replace entity @s armor.chest with ironjetpacks:jetpack[ironjetpacks:jetpack_id=\"ironjetpacks:bogus\",ironjetpacks:engine=1b,minecraft:custom_data={horizon_energy:800000}]" 2>&1 || true)
+    echo "  bogus give reply: $bogus_give"
+    ctl wait 2
+    echo "  chest stack with bogus tier: $(chest_stack)"
+    chest_components | grep -q 'ironjetpacks:bogus' \
+        || fail "the bogus tier stack did not land on the chest slot: $(chest_stack)"
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    bogus_query=$(messages | grep 'unknown jetpack tier' | head -1 || true)
+    echo "  bogus tier fuel query: ${bogus_query:-none}"
+    [ -n "$bogus_query" ] || fail "the fuel query did not refuse the unknown tier stack"
+    start=$(feet_y)
+    peak=$(hold_and_sample bogus-tier)
+    sleep 1.5
+    bogus_rise=$(rise "$peak" "$start")
+    echo "  bogus-tier peak rise: $bogus_rise"
+    awk -v r="$bogus_rise" 'BEGIN { exit !(r <= 1.6) }' || fail "a jetpack with an unknown tier id thrust $bogus_rise blocks"
+
+    echo "== tiers: restore a fresh iron jetpack for the hover/bar legs =="
+    ctl command "item replace entity @s armor.chest with ironjetpacks:jetpack" >/dev/null
+    ctl wait 2
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    ctl chat "/ironjetpacks engine" >/dev/null
+    ctl wait 3
+    restored=$(messages | grep '800000 / 800000 FE, engine on' | head -1 || true)
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    restored=$(messages | grep '800000 / 800000 FE, engine on' | head -1 || true)
+    echo "  restored iron stack: $(chest_stack)"
+    [ -n "$restored" ] || fail "the restored iron jetpack is not charged with its engine on: ${restored:-no answer}"
+
     echo "== hover: the command puts ironjetpacks:hover on the worn stack =="
     ctl chat "/ironjetpacks fuel 800000" >/dev/null
     ctl wait 3
@@ -654,7 +807,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; tiers: diamond rose $dia_rise vs iron $iron_rise in the same window, vy_max $dia_vymax vs $iron_vymax, drained $dia_delta vs $iron_delta FE, an unknown tier name and an unknown tier component were refused; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi

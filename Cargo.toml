@@ -1,9 +1,9 @@
 [package]
 name = "horizon-ironjetpacks"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 license = "MIT"
-description = "Iron Jetpacks for Horizon: one tier's powered vertical flight"
+description = "Iron Jetpacks for Horizon: a jetpack_id-selected tier's powered vertical flight"
 # Ported from: Iron Jetpacks 8.0.11 (BlakeBr0/IronJetpacks, MIT per the jar's
 # META-INF/neoforge.mods.toml and the 26.1 repository LICENSE). LOCAL-ONLY until
 # the maintainer approves publishing (ARCHITECTURE.md §8).

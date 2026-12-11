@@ -1,11 +1,11 @@
-# Package receipt — ironjetpacks 0.2.3
+# Package receipt — ironjetpacks 0.2.4
 
 | field | value |
 |---|---|
-| version | `0.2.3` |
+| version | `0.2.4` |
 | file | `ironjetpacks.hmod` |
-| bytes | 39,094 |
-| sha256 | `0596535edaba2ac1bbf12d988d1f2c0cb78f929f93e1417dd627542a76470521` |
+| bytes | 43,251 |
+| sha256 | `1b19f61fd5c842215e5cf129037045fbecadb5234de2bbd36c129d87a3306752` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

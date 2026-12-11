@@ -9,6 +9,13 @@
 /// The flight numbers of one jetpack tier.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tier {
+    /// The tier's component id (`ironjetpacks:<name>`, upstream's
+    /// `Jetpack.getId()`), carried by the `ironjetpacks:jetpack_id`
+    /// component on the stack.
+    pub id: &'static str,
+    /// The creative tier (`Jetpack.setCreative()`): burns nothing and
+    /// flies on an empty tank, as a creative player does.
+    pub creative: bool,
     /// Energy stored at full (`capacity`, FE).
     pub capacity: u32,
     /// Energy one thrusting tick spends (`usage`, FE/t).
@@ -32,6 +39,8 @@ pub struct Tier {
 /// Iron Jetpacks' iron tier, `ModJetpacks.java:30`:
 /// `IRON.setStats(800000, 120, 0.41, 0.12, 0.14, 0.27, 0.25, 0.075, 1.1, 1.05, 2.1)`.
 pub const IRON: Tier = Tier {
+    id: "ironjetpacks:iron",
+    creative: false,
     capacity: 800_000,
     usage: 120,
     speed_vert: 0.41,
@@ -42,6 +51,216 @@ pub const IRON: Tier = Tier {
     sprint_speed_vert: 1.05,
     sprint_fuel: 2.1,
 };
+
+/// Every upstream tier (`ModJetpacks.java:10-24` declarations,
+/// `:27-41` stats, 26.1 branch). `setStats` argument order is
+/// (capacity, usage, speedVert, accelVert, speedSide, speedHoverAscend,
+/// speedHoverDescend, speedHoverSlow, sprintSpeed, sprintSpeedVert,
+/// sprintFuel) — `Jetpack.java:76`; the two horizontal numbers have no
+/// field here (horizontal flight is gap 5, deferred). The creative
+/// tier's capacity and usage are 0 (`ModJetpacks.java:34`).
+pub const TIERS: [Tier; 14] = [
+    Tier {
+        id: "ironjetpacks:wood",
+        creative: false,
+        capacity: 20_000,
+        usage: 32,
+        speed_vert: 0.18,
+        accel_vert: 0.10,
+        speed_hover_ascend: 0.16,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.14,
+        sprint_speed_vert: 1.0,
+        sprint_fuel: 1.0,
+    },
+    Tier {
+        id: "ironjetpacks:stone",
+        creative: false,
+        capacity: 100_000,
+        usage: 70,
+        speed_vert: 0.25,
+        accel_vert: 0.11,
+        speed_hover_ascend: 0.18,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.10,
+        sprint_speed_vert: 1.0,
+        sprint_fuel: 1.0,
+    },
+    Tier {
+        id: "ironjetpacks:copper",
+        creative: false,
+        capacity: 250_000,
+        usage: 85,
+        speed_vert: 0.29,
+        accel_vert: 0.11,
+        speed_hover_ascend: 0.23,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.092,
+        sprint_speed_vert: 1.025,
+        sprint_fuel: 1.4,
+    },
+    IRON,
+    Tier {
+        id: "ironjetpacks:gold",
+        creative: false,
+        capacity: 10_000_000,
+        usage: 300,
+        speed_vert: 0.61,
+        accel_vert: 0.13,
+        speed_hover_ascend: 0.34,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.03,
+        sprint_speed_vert: 1.25,
+        sprint_fuel: 3.2,
+    },
+    Tier {
+        id: "ironjetpacks:diamond",
+        creative: false,
+        capacity: 30_000_000,
+        usage: 650,
+        speed_vert: 0.90,
+        accel_vert: 0.15,
+        speed_hover_ascend: 0.41,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.005,
+        sprint_speed_vert: 1.4,
+        sprint_fuel: 3.8,
+    },
+    Tier {
+        id: "ironjetpacks:emerald",
+        creative: false,
+        capacity: 48_000_000,
+        usage: 880,
+        speed_vert: 1.03,
+        accel_vert: 0.17,
+        speed_hover_ascend: 0.45,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.0,
+        sprint_speed_vert: 1.5,
+        sprint_fuel: 4.0,
+    },
+    Tier {
+        id: "ironjetpacks:creative",
+        creative: true,
+        capacity: 0,
+        usage: 0,
+        speed_vert: 1.03,
+        accel_vert: 0.17,
+        speed_hover_ascend: 0.45,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.0,
+        sprint_speed_vert: 1.5,
+        sprint_fuel: 0.0,
+    },
+    Tier {
+        id: "ironjetpacks:bronze",
+        creative: false,
+        capacity: 800_000,
+        usage: 120,
+        speed_vert: 0.41,
+        accel_vert: 0.12,
+        speed_hover_ascend: 0.27,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.075,
+        sprint_speed_vert: 1.05,
+        sprint_fuel: 2.1,
+    },
+    Tier {
+        id: "ironjetpacks:silver",
+        creative: false,
+        capacity: 1_200_000,
+        usage: 150,
+        speed_vert: 0.48,
+        accel_vert: 0.13,
+        speed_hover_ascend: 0.30,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.07,
+        sprint_speed_vert: 1.15,
+        sprint_fuel: 2.7,
+    },
+    Tier {
+        id: "ironjetpacks:steel",
+        creative: false,
+        capacity: 12_000_000,
+        usage: 350,
+        speed_vert: 0.67,
+        accel_vert: 0.135,
+        speed_hover_ascend: 0.35,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.025,
+        sprint_speed_vert: 1.25,
+        sprint_fuel: 3.2,
+    },
+    Tier {
+        id: "ironjetpacks:electrum",
+        creative: false,
+        capacity: 10_000_000,
+        usage: 310,
+        speed_vert: 0.79,
+        accel_vert: 0.14,
+        speed_hover_ascend: 0.37,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.03,
+        sprint_speed_vert: 1.3,
+        sprint_fuel: 3.5,
+    },
+    Tier {
+        id: "ironjetpacks:invar",
+        creative: false,
+        capacity: 12_000_000,
+        usage: 350,
+        speed_vert: 0.61,
+        accel_vert: 0.13,
+        speed_hover_ascend: 0.34,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.03,
+        sprint_speed_vert: 1.25,
+        sprint_fuel: 3.2,
+    },
+    Tier {
+        id: "ironjetpacks:platinum",
+        creative: false,
+        capacity: 36_000_000,
+        usage: 720,
+        speed_vert: 0.92,
+        accel_vert: 0.155,
+        speed_hover_ascend: 0.42,
+        speed_hover_descend: 0.25,
+        speed_hover_slow: 0.005,
+        sprint_speed_vert: 1.4,
+        sprint_fuel: 3.8,
+    },
+];
+
+/// The tier whose component id is `id` (the full namespaced value the
+/// `ironjetpacks:jetpack_id` component carries), or `None` for an
+/// unknown id. Upstream resolves the same way:
+/// `JetpackRegistry.getJetpackById` (`JetpackRegistry.java:81-83`)
+/// falls back to the zero-stat UNDEFINED tier, which the glue refuses.
+#[must_use]
+pub fn tier_by_id(id: &str) -> Option<Tier> {
+    TIERS.iter().copied().find(|tier| tier.id == id)
+}
+
+/// The tier a worn stack flies as, from its `jetpack_id` component
+/// value. Absent means [`IRON`]: stacks made before the component
+/// existed (0.2.3 and earlier) are iron by construction, so their
+/// behaviour is unchanged (the recorded narrowing of upstream's
+/// absent→UNDEFINED, `JetpackUtils.java:126-134`). An explicit value
+/// that names no tier is refused (`None`).
+#[must_use]
+pub fn resolve_tier(component: Option<&str>) -> Option<Tier> {
+    match component {
+        None => Some(IRON),
+        Some(id) => tier_by_id(id),
+    }
+}
+
+/// A fuel amount clamped to one tier's tank.
+#[must_use]
+pub fn clamp_fuel(amount: u32, tier: &Tier) -> u32 {
+    amount.min(tier.capacity)
+}
 
 /// What the player's input and body say this tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +529,10 @@ pub enum Action {
     ThrottleUp,
     /// `ironjetpacks throttle down`: one decrement-throttle step.
     ThrottleDown,
+    /// `ironjetpacks tier`: report the worn jetpack's tier.
+    QueryTier,
+    /// `ironjetpacks tier <name>`: stamp that tier's id on the worn stack.
+    SetTier(&'static str),
     /// An `ironjetpacks` command with a bad argument.
     Bad,
 }
@@ -321,8 +544,11 @@ pub fn parse(command: &str) -> Action {
     match (words.next(), words.next(), words.next()) {
         (Some("ironjetpacks"), Some("fuel"), None) => Action::Query,
         (Some("ironjetpacks"), Some("fuel"), Some(amount)) if words.next().is_none() => {
+            // The amount is returned raw; the glue clamps it to the worn
+            // stack's tier (`clamp_fuel`), so a diamond tank can be filled
+            // past the iron capacity.
             match amount.parse::<u32>() {
-                Ok(amount) => Action::Set(amount.min(IRON.capacity)),
+                Ok(amount) => Action::Set(amount),
                 Err(_) => Action::Bad,
             }
         }
@@ -344,6 +570,16 @@ pub fn parse(command: &str) -> Action {
                 "up" => Action::ThrottleUp,
                 "down" => Action::ThrottleDown,
                 _ => Action::Bad,
+            }
+        }
+        (Some("ironjetpacks"), Some("tier"), None) => Action::QueryTier,
+        (Some("ironjetpacks"), Some("tier"), Some(name)) if words.next().is_none() => {
+            // The player names a tier by its bare name (`diamond`); the
+            // component stores the full id. An unknown name is refused.
+            let id = format!("ironjetpacks:{name}");
+            match tier_by_id(&id) {
+                Some(tier) => Action::SetTier(tier.id),
+                None => Action::Bad,
             }
         }
         (Some("ironjetpacks"), _, _) => Action::Bad,
@@ -547,8 +783,14 @@ mod tests {
     }
 
     #[test]
-    fn clamps_a_fuel_amount_to_the_tier_capacity() {
-        assert_eq!(parse("ironjetpacks fuel 9999999"), Action::Set(800_000));
+    fn a_fuel_amount_is_returned_raw_and_clamped_by_the_worn_tier() {
+        // The parser no longer clamps to the iron tier: the worn stack's
+        // tier decides, through `clamp_fuel` in the glue.
+        assert_eq!(parse("ironjetpacks fuel 9999999"), Action::Set(9_999_999));
+        let diamond = tier_by_id("ironjetpacks:diamond").expect("diamond tier");
+        assert_eq!(clamp_fuel(30_000_000, &diamond), 30_000_000);
+        assert_eq!(clamp_fuel(99_999_999, &diamond), 30_000_000);
+        assert_eq!(clamp_fuel(99_999_999, &IRON), 800_000);
     }
 
     #[test]
@@ -752,6 +994,104 @@ mod tests {
             true
         ));
         assert!(!key_presses(None, "key.keyboard.h", None, true));
+    }
+
+    #[test]
+    fn the_tier_table_is_the_upstream_fourteen() {
+        // `ModJetpacks.java:10-24,27-41` (26.1 branch): id, capacity,
+        // usage, speedVert for every tier.
+        let expected = [
+            ("ironjetpacks:wood", 20_000, 32, 0.18),
+            ("ironjetpacks:stone", 100_000, 70, 0.25),
+            ("ironjetpacks:copper", 250_000, 85, 0.29),
+            ("ironjetpacks:iron", 800_000, 120, 0.41),
+            ("ironjetpacks:gold", 10_000_000, 300, 0.61),
+            ("ironjetpacks:diamond", 30_000_000, 650, 0.90),
+            ("ironjetpacks:emerald", 48_000_000, 880, 1.03),
+            ("ironjetpacks:creative", 0, 0, 1.03),
+            ("ironjetpacks:bronze", 800_000, 120, 0.41),
+            ("ironjetpacks:silver", 1_200_000, 150, 0.48),
+            ("ironjetpacks:steel", 12_000_000, 350, 0.67),
+            ("ironjetpacks:electrum", 10_000_000, 310, 0.79),
+            ("ironjetpacks:invar", 12_000_000, 350, 0.61),
+            ("ironjetpacks:platinum", 36_000_000, 720, 0.92),
+        ];
+        assert_eq!(TIERS.len(), expected.len());
+        for (tier, (id, capacity, usage, speed_vert)) in TIERS.iter().zip(expected) {
+            assert_eq!(tier.id, id, "tier id at {id}");
+            assert_eq!(tier.capacity, capacity, "capacity of {id}");
+            assert_eq!(tier.usage, usage, "usage of {id}");
+            assert_eq!(tier.speed_vert, speed_vert, "speedVert of {id}");
+        }
+        // The iron entry is the pre-tier port's IRON, field for field.
+        assert_eq!(tier_by_id(IRON.id), Some(IRON));
+    }
+
+    #[test]
+    fn tier_lookup_takes_the_full_component_id_and_refuses_unknown() {
+        let diamond = tier_by_id("ironjetpacks:diamond").expect("diamond tier");
+        assert_eq!(diamond.capacity, 30_000_000);
+        assert_eq!(diamond.usage, 650);
+        assert_eq!(diamond.speed_vert, 0.90);
+        assert_eq!(diamond.accel_vert, 0.15);
+        assert!(!diamond.creative);
+        // Upstream's component value is an Identifier
+        // (`ModDataComponentTypes.java:15`); a bare name is not one.
+        assert_eq!(tier_by_id("diamond"), None);
+        assert_eq!(tier_by_id("ironjetpacks:bogus"), None);
+        assert_eq!(tier_by_id("ironjetpacks:unobtainium"), None);
+        assert_eq!(tier_by_id(""), None);
+    }
+
+    #[test]
+    fn an_absent_tier_component_means_iron_and_an_unknown_one_is_refused() {
+        // Legacy 0.2.3 stacks carry no tier component and were iron;
+        // upstream's absent→UNDEFINED is narrowed to that compat default
+        // (recorded deviation), while an explicit unknown id is refused.
+        assert_eq!(resolve_tier(None), Some(IRON));
+        assert_eq!(resolve_tier(Some(IRON.id)), Some(IRON));
+        assert_eq!(resolve_tier(Some("ironjetpacks:bogus")), None);
+    }
+
+    #[test]
+    fn the_selected_tier_drives_speed_and_drain_in_the_flight_model() {
+        let diamond = tier_by_id("ironjetpacks:diamond").expect("diamond tier");
+        let mut state = state(1_000_000);
+        state.fuel = 1_000_000;
+        // accelVert 0.15 x 2.5 below 0.3; usage 650 FE/t.
+        let thrust = step(&diamond, state, input(true), 0.0);
+        assert_eq!(velocity(thrust), 0.375);
+        assert_eq!(thrust.spent, 650);
+        // The cap is diamond's own speedVert, not iron's 0.41.
+        assert_eq!(velocity(step(&diamond, state, input(true), 0.9)), 0.90);
+        // Iron through the same model is unchanged.
+        let iron_step = step(&IRON, state, input(true), 0.9);
+        assert_eq!(velocity(iron_step), 0.41);
+        assert_eq!(iron_step.spent, 120);
+    }
+
+    #[test]
+    fn the_creative_tier_burns_nothing_and_shows_no_bar() {
+        let creative = tier_by_id("ironjetpacks:creative").expect("creative tier");
+        assert!(creative.creative);
+        assert_eq!(creative.capacity, 0);
+        assert_eq!(creative.usage, 0);
+        assert_eq!(item_bar(Some(0), creative.capacity), None);
+    }
+
+    #[test]
+    fn parses_tier_commands_and_refuses_unknown_tier_names() {
+        assert_eq!(parse("ironjetpacks tier"), Action::QueryTier);
+        assert_eq!(
+            parse("ironjetpacks tier diamond"),
+            Action::SetTier("ironjetpacks:diamond")
+        );
+        assert_eq!(
+            parse("ironjetpacks tier iron"),
+            Action::SetTier("ironjetpacks:iron")
+        );
+        assert_eq!(parse("ironjetpacks tier bogus"), Action::Bad);
+        assert_eq!(parse("ironjetpacks tier diamond extra"), Action::Bad);
     }
 
     #[test]

@@ -13,19 +13,23 @@ use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
     self, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandInvocation,
-    CommandSource, Component, ComponentTypesEvent, Compound, EnergyHandler, EquipmentSlot, Flow,
-    GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, InputKeyEvent, ItemBarEvent, ItemPart,
-    ItemPlace, ItemStack, KeyAction, KeyRegistration, PlayerInputEvent, PlayerRef,
-    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost, Tag, Text, Transaction,
+    CommandSource, Component, ComponentTypesEvent, Compound, DataLoadContext, EnergyHandler,
+    EquipmentSlot, Flow, GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, InputKeyEvent,
+    ItemBarEvent, ItemPart, ItemPlace, ItemStack, KeyAction, KeyRegistration,
+    ModifyDefaultComponentsEvent, PlayerInputEvent, PlayerRef, PlayerTickPostEvent,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
+    Text, Transaction,
 };
 use runtime::{
-    Action, Flags, IRON, Input, State, input_from_flags, item_bar, key_presses, parse, set_hover,
-    step, throttle_down, throttle_up, toggle_hover,
+    Action, Flags, IRON, Input, State, Tier, clamp_fuel, input_from_flags, item_bar, key_presses,
+    parse, resolve_tier, set_hover, step, throttle_down, throttle_up, tier_by_id, toggle_hover,
 };
 
-/// The single 26.1 jetpack item; the port fixes its tier to iron.
+/// The single 26.1 jetpack item; its tier is the `ironjetpacks:jetpack_id`
+/// component on the stack (upstream `JETPACK_ID`).
 const ITEM: &str = "ironjetpacks:jetpack";
+/// The tier selector (upstream `JETPACK_ID`, an Identifier value).
+const JETPACK_ID: &str = "ironjetpacks:jetpack_id";
 /// The mod's own item component: the engine switch (upstream `JETPACK_ENGINE`).
 const ENGINE: &str = "ironjetpacks:engine";
 /// The hover-mode switch (upstream `JETPACK_HOVER`, default off).
@@ -184,6 +188,39 @@ impl Component for Throttle {
     }
 }
 
+/// The tier id, kept as a string (`ironjetpacks:diamond`); upstream's
+/// component is an `Identifier` (`ModDataComponentTypes.java:15-16`).
+struct JetpackTier;
+
+impl Component for JetpackTier {
+    type Value = String;
+
+    fn id(&self) -> &str {
+        JETPACK_ID
+    }
+
+    fn decode(&self, value: &Tag) -> Option<String> {
+        match value {
+            Tag::String(text) => Some(text.to_string_lossy()),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: String) -> Tag {
+        Tag::String(value.as_str().into())
+    }
+}
+
+/// The tier a stack flies as: its `jetpack_id` component resolved by the
+/// runtime (absent = iron, for pre-component stacks; unknown = refused).
+fn tier_of(stack: &ItemStack) -> Option<Tier> {
+    resolve_tier(stack.get(&JetpackTier).as_deref())
+}
+
+fn with_tier(stack: &mut ItemStack, tier: Tier) {
+    let _ = stack.set(&JetpackTier, tier.id.to_owned());
+}
+
 fn engine_on(stack: &ItemStack) -> bool {
     stack.get(&Engine).unwrap_or(false)
 }
@@ -228,16 +265,22 @@ impl EnergyHandler for JetpackTank {
         self.place.stack(host).map_or(0, |stack| energy(&stack))
     }
 
-    fn capacity(&self, _host: &mut dyn ServerHost) -> u32 {
-        IRON.capacity
+    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+        self.place
+            .stack(host)
+            .and_then(|stack| tier_of(&stack))
+            .map_or(0, |tier| tier.capacity)
     }
 
     fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
         let Some(stack) = self.place.stack(host) else {
             return 0;
         };
+        let Some(tier) = tier_of(&stack) else {
+            return 0;
+        };
         let before = energy(&stack);
-        let moved = amount.min(IRON.capacity.saturating_sub(before));
+        let moved = amount.min(tier.capacity.saturating_sub(before));
         if moved == 0
             || !self
                 .place
@@ -300,8 +343,10 @@ fn input_for(host: &dyn ServerHost, player: PlayerRef) -> Input {
     }
 }
 
-/// One player's server tick end: thrust while the iron jetpack is worn in the
-/// chest slot, its engine is on and the ascend key is held.
+/// One player's server tick end: thrust while a jetpack is worn in the
+/// chest slot, its engine is on and the ascend key is held. The worn
+/// stack's tier component selects the flight numbers; an unknown tier
+/// id thrusts not at all.
 fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(living) = host.living(player.entity()) else {
         return;
@@ -312,6 +357,9 @@ fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
     if !is_jetpack(&*host, &stack) {
         return;
     }
+    let Some(tier) = tier_of(&stack) else {
+        return;
+    };
     let Some(mode) = player.game_mode(host) else {
         return;
     };
@@ -322,11 +370,13 @@ fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
     let before = State {
         engine_on: engine_on(&stack),
         hover: hover_on(&stack),
-        creative: mode == GameMode::Creative,
+        // A creative-tier jetpack burns nothing and flies empty, as a
+        // creative player does (`PlayerTickHandler.java:40-51`).
+        creative: mode == GameMode::Creative || tier.creative,
         throttle: throttle_of(&stack),
         fuel: energy(&stack),
     };
-    let stepped = step(&IRON, before, input_for(&*host, player), velocity[1]);
+    let stepped = step(&tier, before, input_for(&*host, player), velocity[1]);
     if stepped.spent > 0 {
         let mut one = stack;
         with_energy(&mut one, stepped.fuel);
@@ -395,27 +445,68 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
         Action::Unknown => {}
         Action::Bad => feedback(
             host,
-            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off] | /ironjetpacks hover [on|off] | /ironjetpacks throttle [up|down]"
+            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off] | /ironjetpacks hover [on|off] | /ironjetpacks throttle [up|down] | /ironjetpacks tier [name]"
                 .to_owned(),
         ),
-        Action::Query => feedback(
-            host,
-            format!(
-                "Iron Jetpacks: {} / {} FE, engine {}",
-                energy(&stack),
-                IRON.capacity,
-                if engine_on(&stack) { "on" } else { "off" }
-            ),
-        ),
-        Action::Set(amount) => {
-            let mut one = stack;
-            with_energy(&mut one, amount);
-            let after = energy(&one);
-            let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
-            feedback(
+        Action::Query => match tier_of(&stack) {
+            Some(tier) => feedback(
                 host,
-                format!("Iron Jetpacks: fuel set to {after} / {}", IRON.capacity),
-            );
+                format!(
+                    "Iron Jetpacks: {} / {} FE, engine {}",
+                    energy(&stack),
+                    tier.capacity,
+                    if engine_on(&stack) { "on" } else { "off" }
+                ),
+            ),
+            None => feedback(
+                host,
+                format!(
+                    "Iron Jetpacks: unknown jetpack tier '{}'",
+                    stack.get(&JetpackTier).unwrap_or_default()
+                ),
+            ),
+        },
+        Action::Set(amount) => match tier_of(&stack) {
+            Some(tier) => {
+                let mut one = stack;
+                with_energy(&mut one, clamp_fuel(amount, &tier));
+                let after = energy(&one);
+                let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
+                feedback(
+                    host,
+                    format!("Iron Jetpacks: fuel set to {after} / {}", tier.capacity),
+                );
+            }
+            None => feedback(
+                host,
+                format!(
+                    "Iron Jetpacks: unknown jetpack tier '{}'",
+                    stack.get(&JetpackTier).unwrap_or_default()
+                ),
+            ),
+        },
+        Action::QueryTier => match tier_of(&stack) {
+            Some(tier) => feedback(host, format!("Iron Jetpacks: tier {}", tier.id)),
+            None => feedback(
+                host,
+                format!(
+                    "Iron Jetpacks: unknown jetpack tier '{}'",
+                    stack.get(&JetpackTier).unwrap_or_default()
+                ),
+            ),
+        },
+        Action::SetTier(id) => {
+            let Some(tier) = tier_by_id(id) else {
+                // `parse` only yields known ids; unreachable in practice.
+                feedback(host, format!("Iron Jetpacks: unknown jetpack tier '{id}'"));
+                return;
+            };
+            let mut one = stack;
+            with_tier(&mut one, tier);
+            let kept = clamp_fuel(energy(&one), &tier);
+            with_energy(&mut one, kept);
+            let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
+            feedback(host, format!("Iron Jetpacks: tier set to {}", tier.id));
         }
         Action::ToggleEngine | Action::SetEngine(_) => {
             let on = match action {
@@ -484,7 +575,8 @@ struct JetpackBar;
 #[mod_api::horizon_part]
 impl ItemPart for JetpackBar {
     fn item_bar(&self, _host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
-        *event.bar = item_bar(Some(energy(event.stack)), IRON.capacity);
+        *event.bar = tier_of(event.stack)
+            .and_then(|tier| item_bar(Some(energy(event.stack)), tier.capacity));
     }
 }
 
@@ -523,6 +615,22 @@ impl Hooks for Mod {
         event.types.push(ENGINE.to_owned());
         event.types.push(HOVER.to_owned());
         event.types.push(THROTTLE.to_owned());
+        event.types.push(JETPACK_ID.to_owned());
+    }
+
+    /// A fresh jetpack stack carries the iron tier id by default, as
+    /// every stack this port made before the component existed behaved;
+    /// the tier command (or a stamped give) re-stamps it.
+    fn modify_default_components(
+        &self,
+        _context: &dyn DataLoadContext,
+        event: &mut ModifyDefaultComponentsEvent<'_>,
+    ) {
+        if event.item == ITEM {
+            event
+                .components
+                .insert(JETPACK_ID.into(), mod_api::serde_json::json!(IRON.id));
+        }
     }
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
@@ -600,6 +708,10 @@ impl Hooks for Mod {
         event
             .commands
             .push(Command::new("ironjetpacks throttle down"));
+        event.commands.push(Command::new("ironjetpacks tier"));
+        event
+            .commands
+            .push(Command::op("ironjetpacks tier <name:word>", 2));
     }
 
     fn run_mod_command(

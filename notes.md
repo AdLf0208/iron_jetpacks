@@ -984,17 +984,175 @@ flight untested (no second client).
 > flight/tank/bar legs green; `SELFTEST=1` inverts the hover rate.
 > 40 unit tests (5 new).
 
+## Tiers via `jetpack_id` (2026-12-11, version 0.2.4) — gap 4 closed
+
+Gap 4 (*"One item fixed to the iron tier — no `jetpack_id` component /
+14 tiers."*) is **closed** at pin `11cd443`. No publishing in this slice
+(the orchestrator appends to PR #1968).
+
+### Gate: pin surfaces, measured first (nothing blocked)
+
+| Piece | Verdict | Evidence |
+|---|---|---|
+| Declaration/registration | present | `component_types` hook (`surface.json` `hook:component_types`, "Register namespaced NBT component types before content loads"; generated trait fn `mod_api_generated.rs:2624` in the fetched SDK). `ironjetpacks:jetpack_id` pushed at `src/lib.rs:614-619`, beside engine/hover/throttle. |
+| String component value | present | `Component` trait (`horizon-mod-vocab/src/item/item_stack.rs:9-18`); `Tag::String(JavaString)` (`horizon-core/src/nbt.rs:51`); the in-port `JetpackTier` impl (`src/lib.rs:193-214`) mirrors upstream's Identifier value (`ModDataComponentTypes.java:15-16`). |
+| Default stamp at give | present | `modify_default_components` v2 (generated `mod_api_generated.rs:2721`, event fields `:11947-11950`; wstweaks precedent `ports/wstweaks/src/lib.rs:313-320`). Fresh stacks get `ironjetpacks:iron` at `src/lib.rs:624-634`; the tier command re-stamps (`src/lib.rs:498-511`). |
+| Per-stack read in flight/tank/bar | present | `tier_of` (`src/lib.rs:216-218`) feeds `step(&tier, …)` (`:379`), the tank capacity (`:268-272`, through `place.stack(host)`), the item bar (`:577-580`) and the fuel/tier commands. |
+| Tier-name command argument | present | `:word` argument kind (`command/command_argument.rs:19`); `ironjetpacks tier <name:word>` at `src/lib.rs:714`, query at level 0, set at level 2. |
+
+### The 14 tiers, re-derived
+
+Source: upstream public repo, branch `26.1` at
+`9afa24ab9e26da3648cb5484ce2b2bd02b374c01` (shallow-cloned to scratch
+for this slice, deleted after recording; the same branch and lines the
+port was built from — earlier notes cite `601f96a…`, lines unchanged).
+Declarations `ModJetpacks.java:10-24`; stats `ModJetpacks.java:27-41`
+in `setStats` order (capacity, usage, speedVert, accelVert, speedSide,
+speedHoverAscend, speedHoverDescend, speedHoverSlow, sprintSpeed,
+sprintSpeedVert, sprintFuel — `Jetpack.java:76`). The pack jar
+(`IronJetpacks-1.21.1-8.0.11.jar`, licence cache) cross-checks:
+`ModJetpacks.class` present, lang carries the `%s Jetpack` tier-format
+name. Unknown id → UNDEFINED (`JetpackRegistry.java:81-83`); absent
+component → UNDEFINED (`JetpackUtils.java:126-134`); the creative tier
+bypasses extraction (`PlayerTickHandler.java:40-51`).
+
+| Tier id | Capacity FE | Usage FE/t | speedVert |
+|---|---:|---:|---:|
+| `ironjetpacks:wood` | 20000 | 32 | 0.18 |
+| `ironjetpacks:stone` | 100000 | 70 | 0.25 |
+| `ironjetpacks:copper` | 250000 | 85 | 0.29 |
+| `ironjetpacks:iron` | 800000 | 120 | 0.41 |
+| `ironjetpacks:gold` | 10000000 | 300 | 0.61 |
+| `ironjetpacks:diamond` | 30000000 | 650 | 0.90 |
+| `ironjetpacks:emerald` | 48000000 | 880 | 1.03 |
+| `ironjetpacks:creative` | 0 | 0 | 1.03 |
+| `ironjetpacks:bronze` | 800000 | 120 | 0.41 |
+| `ironjetpacks:silver` | 1200000 | 150 | 0.48 |
+| `ironjetpacks:steel` | 12000000 | 350 | 0.67 |
+| `ironjetpacks:electrum` | 10000000 | 310 | 0.79 |
+| `ironjetpacks:invar` | 12000000 | 350 | 0.61 |
+| `ironjetpacks:platinum` | 36000000 | 720 | 0.92 |
+
+Full stat rows (accel/hover/sprint) are in `runtime::TIERS`
+(`src/runtime.rs:62-233`), pinned by unit test. Deviations, recorded:
+
+- **Absent component = iron** (`resolve_tier`, `src/runtime.rs:252-258`):
+  a stated narrowing of upstream's absent→UNDEFINED. Every stack this
+  port made before 0.2.4 has no tier component and was iron, so their
+  behaviour is byte-identical; fresh stacks also carry the iron default
+  stamp. An explicit unknown id is refused outright (no thrust,
+  capacity 0, query answers unknown), matching UNDEFINED's zero stats.
+- **Creative tier** flies free: the glue ORs `tier.creative` into
+  `State.creative` (`src/lib.rs:372-375`); its zero capacity shows no
+  bar through the existing `item_bar` rule.
+- **Fuel set is clamped per worn tier** (`clamp_fuel`): the parser
+  returns the amount raw (the old iron clamp would have capped a
+  diamond tank at 800000 FE).
+- Recipes stay the flattened iron chain (gap 6); selecting a tier is a
+  stamp (tier command / stamped give), not a craft. The two horizontal
+  stats (`speedSide`, `sprintSpeed`) are not carried (gap 5).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `tiers/`)
+
+`BUILD_LOCAL` unset for test/lint/build/check/fits (remote-forwarded);
+scoped local steps, as prior slices required: the launcher game build
+(`launcher-game.sh build`, exported game under `~/.cache/horizon-e2e`)
+and both e2e legs (`launcher-game.sh run`, same reason).
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` (red first) | 101 → 0 | `red-test.log`: 24 errors before `TIERS`/`tier_by_id`/`resolve_tier` existed; `test-final.log`: **46 passed** (40 prior + 6 tier; 1 fuel-clamp test updated to per-tier clamping) |
+| `cargo fmt` + `fmt --check` + `clippy --all-targets --offline -- -D warnings` | 0 | `lint.log`: 0 warnings |
+| `cargo horizon-mod build` ×2 | 0, 0 | `build1.log`/`build2.log`: byte-identical |
+| `cargo horizon-mod check` (+JSON) + `fits` | 0 | `check.log`: 0.2.4, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0, FITS_EXIT:0 |
+| `verify-sdk-package.py ironjetpacks` | 0 | `verify.log`: 1/1 verified (46 tests, clippy, check, fits current logs) |
+
+Package: `ironjetpacks.hmod` in the port root, **43,251 B**, SHA-256
+`1b19f61fd5c842215e5cf129037045fbecadb5234de2bbd36c129d87a3306752`,
+44 entries, unsigned, no packed `Cargo.lock`.
+
+### In-game proof at `11cd443` (`tiers/e2e-default.log`, PASS + `EXIT:0`)
+
+Launcher game `native-11cd443-a64004b7565c` (0.2.4). All values parsed
+from `ctl state`/`inventory`/`messages`:
+
+- **Prior legs green:** unmodded control `Unknown item
+  'ironjetpacks:jetpack'`; no-jetpack / empty-tank / engine-off rose
+  **1.24919 / 1.2522 / 1.2522**; charged engine-on (iron) rose
+  **14.6451**; tank drained on the item to **794480** (query = stack);
+  empty armed tank rose only **1.2522**; hover/throttle/bar legs green
+  (below).
+- **Iron control (tier window):** fresh stack reports
+  `tier ironjetpacks:iron`; charged to 800000 and flown in the shared
+  one-second window: rose **12.9317**, vy_max **0.4049**, drained
+  **4920 FE** (800000 → 795080) — iron's own numbers, unchanged.
+- **Diamond:** `/ironjetpacks tier diamond` → `tier set to
+  ironjetpacks:diamond`; chest stack carries
+  `"ironjetpacks:jetpack_id":"ironjetpacks:diamond"`; query reports
+  capacity `30000000 / 30000000 FE`. Same window: rose **27.5583**
+  (2.13× iron), vy_max **0.8307** (iron 0.4049; sampled lag under the
+  0.90 cap), drained **24050 FE** (4.89× iron; usage 650 vs 120).
+- **Unknown tier refused, both surfaces:** `/ironjetpacks tier bogus`
+  answers the usage line and leaves the tier iron; a stack given
+  `ironjetpacks:jetpack_id="ironjetpacks:bogus"` (engine on, 800000 FE
+  in custom data) answers `unknown jetpack tier
+  'ironjetpacks:bogus'` to the fuel query and rises only **1.24919**.
+- **Hover/throttle/bar on the restored iron stack:** hover fell
+  **7.90088** at vy_min **−0.2258** vs hover-off **−1.1395**; key hover
+  fell **4.66307** at **−0.2293**; sneak-descend vy_min **−0.4045**;
+  throttle 0.6 ascent vy_max **0.1640** (restored 1.0); bar parsed
+  **7 GUI px** at 400000 FE and **6 px** at 395920 FE. Vision
+  (`itembar/bar-half-default.png`, opened with `read`): the inventory
+  shows the worn jetpack in the chest slot with a yellow bar segment
+  under its icon — parse and picture agree.
+- **SELFTEST** (`tiers/e2e-selftest.log`, `SELFTEST=1`): inverts the
+  tier-speed expectation → `FAIL: SELFTEST tier-speed inversion:
+  diamond rose 26.7779 blocks vs iron 10.4962`, `EXIT:1`.
+
+Harness note: the first default attempt died on cumulative fall damage
+from the earlier legs (health 3.0 → a tier-window fall killed the
+player and cleared the chest slot; `tiers/e2e-attempt1-falldamage.log`).
+The script now heals and returns to the floor around each tier window;
+no product source changed for that fix.
+
+### Gaps after this slice
+
+Gap 4 is closed (component + all 14 tier stats + per-tier flight, tank
+capacity and bar; unknown ids refused). Gaps 5–7 stay open, unclaimed:
+(5) horizontal flight deferred (`speedSide`/`sprintSpeed` not carried),
+(6) recipes flattened to the iron-tier chain (no per-tier crafting or
+upgrade recipes), (7) guest flight untested (no second client).
+Coverage: tiers/flight/tank/bar/hover/throttle `tested` this run;
+per-tier recipes `not ported` (gap 6); horizontal flight `not ported`
+(gap 5).
+
+### Changelog for 0.2.4
+
+> Fourteen tiers via the `ironjetpacks:jetpack_id` component at pin
+> `11cd443`: the worn stack's tier id (default iron) selects capacity,
+> usage and every flight number from the upstream table; unknown ids
+> are refused. Proven in game: diamond stamped on the worn stack rose
+> 27.5583 blocks at vy_max 0.8307 draining 24050 FE in the same window
+> iron rose 12.9317 at vy_max 0.4049 draining 4920 FE; a bogus tier
+> name and a bogus tier component both refused; `SELFTEST=1` inverts
+> the tier-speed assertion. 46 unit tests (6 new); prior
+> flight/tank/hover/throttle/bar legs green.
+
 ## Next slice
 
-Gap 4, verbatim: *"One item fixed to the iron tier — no `jetpack_id`
-component / 14 tiers."* Gate first on the pin: can a native mod register
-a synced data component (`component_types` already registers
-`ironjetpacks:engine`) carrying a tier id, and create the 13 non-iron
-tier items/stats (capacity/usage/speeds per `ModJetpacks` upstream)
-without a second content format? It fits the logic tier (same item +
-tick path, component-gated like the engine). In-game proof: give a
-non-iron tier jetpack (e.g. diamond), assert the chest stack carries
-its tier component and tank capacity, rise at its `speedVert` with its
-own drain rate vs the iron control, and fail under `SELFTEST` inversion.
-If the component/registration surface is absent, record
-`blocked(<symbol>)` with grep evidence and keep 0.2.3 green.
+Gap 5, verbatim: *"Horizontal flight deferred; vertical only."* Gate
+first on the pin: can the server tick write/read horizontal velocity
+for the host player (the vertical path already uses `Entity.push` with
+a y-only delta at `src/lib.rs:388-393` — gate whether an x/z delta
+lands the same way, and what a guest gets from `player_input` flags
+1/2/4/8)? The tier table now carries every tier's `speedSide` and
+`sprintSpeed` in upstream (`ModJetpacks.java:27-41`), so the runtime
+gains those two fields beside the vertical ones. It fits the logic
+tier (same item + tick path). In-game proof: worn jetpack, ascend +
+forward held, assert parsed x/z displacement at the tier's
+`speedSide` against the no-forward control from the same height, sprint
+at `sprintSpeed`, and fail under `SELFTEST` inversion. If the
+host/guest horizontal write surface is absent, record
+`blocked(<symbol>)` with grep evidence and keep 0.2.4 green.
