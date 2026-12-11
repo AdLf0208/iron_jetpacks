@@ -61,7 +61,7 @@ pub struct Input {
 pub struct State {
     /// The engine component; upstream defaults it off, the slice keeps it on.
     pub engine_on: bool,
-    /// The hover component; the slice has no toggle yet.
+    /// The hover component (`ironjetpacks:hover`), toggled by key or command.
     pub hover: bool,
     /// A creative player spends no fuel and flies with an empty tank.
     pub creative: bool,
@@ -224,6 +224,69 @@ fn hsv_rgb(hue: f32) -> u32 {
     (channel(r) as u32) << 16 | (channel(g) as u32) << 8 | channel(b) as u32
 }
 
+/// The hover switch after a toggle request. Turning hover on needs the
+/// engine on and fuel in the tank (a creative player flies empty, as in
+/// [`step`]); turning it off always works. Upstream's `toggleHover` flips
+/// its `JETPACK_HOVER` component (default off) unconditionally; the engine
+/// and fuel gates here are this slice's stated rule, applied on top.
+pub fn toggle_hover(hover: bool, engine_on: bool, fuel: u32, creative: bool) -> bool {
+    if hover {
+        return false;
+    }
+    engine_on && (creative || fuel > 0)
+}
+
+/// The hover switch after an explicit on/off request: setting the current
+/// state changes nothing, switching off always works, and switching on
+/// needs the engine on with fuel (or a creative player).
+pub fn set_hover(hover: bool, target: bool, engine_on: bool, fuel: u32, creative: bool) -> bool {
+    if target == hover {
+        return hover;
+    }
+    if !target {
+        return false;
+    }
+    engine_on && (creative || fuel > 0)
+}
+
+/// Upstream's throttle bounds (`JetpackUtils.getThrottle` defaults to 1.0;
+/// increment/decrement move by 0.2 inside [0.2, 1.0]).
+pub const THROTTLE_MIN: f64 = 0.2;
+/// See [`THROTTLE_MIN`].
+pub const THROTTLE_MAX: f64 = 1.0;
+/// See [`THROTTLE_MIN`].
+pub const THROTTLE_STEP: f64 = 0.2;
+
+/// One increment-throttle press: `min(throttle + 0.2, 1.0)` below the cap,
+/// unchanged at or above it (upstream `incrementThrottle`).
+pub fn throttle_up(throttle: f64) -> f64 {
+    if throttle >= THROTTLE_MAX {
+        throttle
+    } else {
+        (throttle + THROTTLE_STEP).min(THROTTLE_MAX)
+    }
+}
+
+/// One decrement-throttle press: `max(throttle - 0.2, 0.2)` above the
+/// floor, unchanged at or below it (upstream `decrementThrottle`).
+pub fn throttle_down(throttle: f64) -> f64 {
+    if throttle <= THROTTLE_MIN {
+        throttle
+    } else {
+        (throttle - THROTTLE_STEP).max(THROTTLE_MIN)
+    }
+}
+
+/// Whether an `input_key` event is a fresh press of the key a mod binding
+/// is bound to, by its physical name (`key.keyboard.h`) or the layout name
+/// the event carries. A release, a repeat, an unbound mapping or another
+/// key never counts (upstream `KeyMapping.consumeClick` on a press).
+pub fn key_presses(bound: Option<&str>, key: &str, layout_key: Option<&str>, press: bool) -> bool {
+    press
+        && bound
+            .is_some_and(|bound| bound == key || layout_key.is_some_and(|layout| bound == layout))
+}
+
 /// A command the mod owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -237,6 +300,16 @@ pub enum Action {
     ToggleEngine,
     /// `ironjetpacks engine on|off`: set the engine.
     SetEngine(bool),
+    /// `ironjetpacks hover`: flip hover mode.
+    ToggleHover,
+    /// `ironjetpacks hover on|off`: set hover mode.
+    SetHover(bool),
+    /// `ironjetpacks throttle`: report the throttle.
+    QueryThrottle,
+    /// `ironjetpacks throttle up`: one increment-throttle step.
+    ThrottleUp,
+    /// `ironjetpacks throttle down`: one decrement-throttle step.
+    ThrottleDown,
     /// An `ironjetpacks` command with a bad argument.
     Bad,
 }
@@ -259,6 +332,20 @@ pub fn parse(command: &str) -> Action {
             "off" => Action::SetEngine(false),
             _ => Action::Bad,
         },
+        (Some("ironjetpacks"), Some("hover"), None) => Action::ToggleHover,
+        (Some("ironjetpacks"), Some("hover"), Some(on)) if words.next().is_none() => match on {
+            "on" => Action::SetHover(true),
+            "off" => Action::SetHover(false),
+            _ => Action::Bad,
+        },
+        (Some("ironjetpacks"), Some("throttle"), None) => Action::QueryThrottle,
+        (Some("ironjetpacks"), Some("throttle"), Some(step)) if words.next().is_none() => {
+            match step {
+                "up" => Action::ThrottleUp,
+                "down" => Action::ThrottleDown,
+                _ => Action::Bad,
+            }
+        }
         (Some("ironjetpacks"), _, _) => Action::Bad,
         _ => Action::Unknown,
     }
@@ -590,6 +677,81 @@ mod tests {
     fn no_tank_or_unknown_tier_shows_no_bar() {
         assert_eq!(item_bar(None, IRON.capacity), None);
         assert_eq!(item_bar(Some(400_000), 0), None);
+    }
+
+    #[test]
+    fn hover_turns_on_only_with_engine_on_and_fuel() {
+        // Brief rule: turning hover on needs the engine on and fuel > 0
+        // (a creative player flies empty, as in `step`).
+        assert!(toggle_hover(false, true, 1_000, false));
+        assert!(!toggle_hover(false, false, 1_000, false));
+        assert!(!toggle_hover(false, true, 0, false));
+        assert!(toggle_hover(false, true, 0, true));
+    }
+
+    #[test]
+    fn hover_turns_off_unconditionally() {
+        assert!(!toggle_hover(true, true, 1_000, false));
+        assert!(!toggle_hover(true, false, 0, false));
+        assert!(set_hover(true, true, true, 1_000, false));
+        assert!(!set_hover(true, false, true, 0, false));
+        assert!(!set_hover(true, false, false, 0, false));
+    }
+
+    #[test]
+    fn throttle_steps_by_a_fifth_and_clamps() {
+        // Upstream `JetpackUtils.incrementThrottle`/`decrementThrottle`:
+        // +/-0.2, clamped to [0.2, 1.0], default 1.0.
+        assert_eq!(throttle_down(1.0), 0.8);
+        assert_eq!(throttle_down(0.8), 0.6000000000000001);
+        assert_eq!(throttle_down(0.2), 0.2);
+        assert_eq!(throttle_down(0.4), 0.2);
+        assert_eq!(throttle_up(0.2), 0.4);
+        assert_eq!(throttle_up(0.8), 1.0);
+        assert_eq!(throttle_up(1.0), 1.0);
+    }
+
+    #[test]
+    fn parses_hover_and_throttle_commands() {
+        assert_eq!(parse("ironjetpacks hover"), Action::ToggleHover);
+        assert_eq!(parse("ironjetpacks hover on"), Action::SetHover(true));
+        assert_eq!(parse("ironjetpacks hover off"), Action::SetHover(false));
+        assert_eq!(parse("ironjetpacks hover maybe"), Action::Bad);
+        assert_eq!(parse("ironjetpacks throttle"), Action::QueryThrottle);
+        assert_eq!(parse("ironjetpacks throttle up"), Action::ThrottleUp);
+        assert_eq!(parse("ironjetpacks throttle down"), Action::ThrottleDown);
+        assert_eq!(parse("ironjetpacks throttle sideways"), Action::Bad);
+    }
+
+    #[test]
+    fn a_bound_key_press_matches_its_physical_or_layout_name() {
+        // The `input_key` route (upstream `consumeClick`): only a fresh press
+        // of the bound key counts, by physical or layout name.
+        assert!(key_presses(
+            Some("key.keyboard.h"),
+            "key.keyboard.h",
+            None,
+            true
+        ));
+        assert!(key_presses(
+            Some("key.keyboard.h"),
+            "key.keyboard.unknown",
+            Some("key.keyboard.h"),
+            true
+        ));
+        assert!(!key_presses(
+            Some("key.keyboard.h"),
+            "key.keyboard.h",
+            None,
+            false
+        ));
+        assert!(!key_presses(
+            Some("key.keyboard.h"),
+            "key.keyboard.g",
+            None,
+            true
+        ));
+        assert!(!key_presses(None, "key.keyboard.h", None, true));
     }
 
     #[test]

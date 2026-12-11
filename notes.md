@@ -858,16 +858,143 @@ the iron-tier chain, (7) guest flight untested (no second client).
 > assertion. 35 unit tests (6 new for the bar rule); prior flight/tank
 > legs green in the same run.
 
+## Hover/throttle keybinds (2026-12-11, version 0.2.3) — gap 3 closed
+
+Gap 3 (*"Hover/throttle keybinds are not wired (hover stays off; the
+engine has a command).")* is **closed** at pin `11cd443`, hover and
+throttle both wired. No publishing in this slice (the orchestrator
+appends to PR #1968). The first agent on this slice died on a provider
+limit after the in-game legs passed; its evidence was verified and the
+stale legs (`tools/e2e.sh` touched after the selftest log, `fmt.log`
+predating `src/lib.rs`) were re-run against the final tree.
+
+### Gate: pin keybind surface and upstream semantics, measured first
+
+- **Registration present.** `Registrar::register_key_mapping` with
+  `KeyRegistration::new(id, default).label(...)` registers the three
+  upstream binds (`src/lib.rs:500-509`): `hover` → `key.keyboard.h`,
+  `increment_throttle` → `key.keyboard.period`,
+  `decrement_throttle` → `key.keyboard.comma` (upstream 1.21.1 jar
+  `KeybindHandler` defaults: GLFW 72/46/44). Labels are the carried
+  `keybind.ironjetpacks.*` lang keys.
+- **Key input present.** The client `input_key` hook
+  (`KeyAction::Press`, `event.key`/`layout_key`) fires for window and
+  control-socket keys alike at this pin; the player's bound key is read
+  back with `host.mod_key("ironjetpacks", id)` and matched by the pure
+  `runtime::key_presses` (`src/lib.rs:551-562`). A press sends the
+  matching `/ironjetpacks hover|throttle up|throttle down` as the
+  player's own chat (`host.send_chat`), so the server runs it
+  acting-player-scoped through `run_mod_command` — the route
+  `utilityvest` proved at this pin. **No piece is `blocked`.**
+- **State on the stack.** `ironjetpacks:hover` (byte, like the engine)
+  and `ironjetpacks:throttle` (double, default 1.0) live on the worn
+  stack (`src/lib.rs:31-42,141-217`); the flight tick already reads
+  hover/throttle into `State` (`src/lib.rs:324-326`).
+- **Pure rules** (`runtime.rs`, TDD red first — `keybinds/red-test.log`:
+  E0425/E0599, 27 errors, before the functions existed):
+  `toggle_hover`/`set_hover` (on needs engine on + fuel > 0, creative
+  exempt; off unconditional), `throttle_up`/`throttle_down`
+  (+0.2 to max 1.0, −0.2 to min 0.2), `parse` for
+  `hover [on|off]`/`throttle [up|down]`, and `key_presses` (physical or
+  layout name). 40 tests (35 prior + 5 new).
+- **Harness honesty.** `horizon-ctl` **can** drive real keys at this
+  pin: `ctl key h tap`, `ctl key key.keyboard.comma tap` /
+  `.period tap` and `ctl key shift down` are sent by `tools/e2e.sh` and
+  answered by the game (component + reply read back after each tap).
+  No key press is claimed that the log does not show sent.
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `keybinds/`)
+
+`BUILD_LOCAL` unset for test/lint/build/check/fits (remote-forwarded);
+scoped local steps, as the recut required: the launcher game build
+(`launcher-game.sh build`, the exported game lives under
+`~/.cache/horizon-e2e`) and the e2e legs (`BUILD_LOCAL=1`, same reason).
+The package rebuilt byte-identical, so the 06:03 launcher game
+(`native-11cd443-be7df4c058d7`, 0.2.3) stayed valid for the re-run legs.
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` | 0 | `test-final.log`: **40 passed** (35 prior + 5 keybind) |
+| `cargo fmt --check` + `clippy --all-targets --offline -- -D warnings` | 0 | `lint-final.log`: 0 warnings |
+| `cargo horizon-mod build` ×2 | 0, 0 | `build-final-1.log`/`build-final-2.log`: byte-identical |
+| `cargo horizon-mod check` (+JSON) | 0 | `check-final.log`: 0.2.3, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0 |
+| `cargo horizon-mod fits … --build 11cd443…` | 0 | `check-final.log`: `11cd443  made for`, FITS_EXIT:0 |
+| `verify-sdk-package.py ironjetpacks` | 0 | `verify-final.log`: 1/1 verified |
+
+Package: `ironjetpacks.hmod` in the port root, **39,094 B**, SHA-256
+`0596535edaba2ac1bbf12d988d1f2c0cb78f929f93e1417dd627542a76470521`,
+44 entries, unsigned, no packed `Cargo.lock`.
+
+### In-game proof at `11cd443` (`keybinds/e2e-final-default.log`)
+
+Launcher game `native-11cd443-be7df4c058d7` (0.2.3); one `PASS` +
+`EXIT:0`, all values parsed from `ctl state`/`inventory`/`messages`:
+
+- **Prior legs green:** unmodded control `Unknown item
+  'ironjetpacks:jetpack'`; no-jetpack / empty-tank / engine-off controls
+  rose **1.24919 / 1.2522 / 1.2522**; charged engine-on rose **7.89537**;
+  tank 800000 → **797000** on the chest stack (query agrees), held at
+  **796040** with the key released; empty armed tank rose only 1.24919.
+- **Hover (command):** `/ironjetpacks hover` → reply `hover on`, chest
+  stack carries `ironjetpacks:hover:1b`. Airborne, no key held, fell
+  **6.9195** blocks over 10 samples (+0.2 s) at **vy_min −0.2258**;
+  fuel drained while hovering. The sampled client vy lags the
+  push-sync target (`speedHoverSlow` −0.075/tick), so the assertion is
+  the differential the brief states: hover vy_min > −0.45 while the
+  hover-off control reads **vy_min −1.0248** (free fall, hits the floor).
+- **Hover (real key):** `ctl key h tap` → chest stack gains
+  `ironjetpacks:hover:1b`; airborne fall **4.06055** at vy_min −0.2258
+  over 6 samples. A second `ctl key h tap` writes `hover:0b` (off).
+- **Hover descend:** held sneak (`ctl key shift down`) in hover fell at
+  vy_min **−0.3939** over 6 samples (target band around
+  `speedHoverDescend` −0.25, same sampled-lag caveat).
+- **Throttle (real keys):** two `ctl key key.keyboard.comma tap` →
+  reply `throttle 0.6`; held-jump ascent peaked at vy_max **0.2296**
+  (throttled band (0.1, 0.3); full-throttle expectation 0.41). Two
+  period taps restored `throttle 1.0` on the stack.
+- **Item bar (prior leg, same run):** 7 GUI px at 400000 FE, 6 px at
+  397000 FE after the drain — parsed as in 0.2.2.
+- **SELFTEST** (`keybinds/e2e-final-selftest.log`, `SELFTEST=1`):
+  inverts the hover expectation to vy_min < −0.6 → `FAIL: SELFTEST
+  hover inversion: vy_min −0.4271, expected < -0.6`, `EXIT:1`.
+
+The hover/throttle claims are parsed `ctl` values only; the `--offscreen`
+bar screenshots are the 0.2.2 leg's, unchanged in this slice. No visual
+claim is made for hover itself.
+
+### Gaps after this slice
+
+Gap 3 is closed (hover + throttle, command and real-key paths both
+proven). Gaps 4–7 stay open, unclaimed: (4) one item fixed to the iron
+tier (no `jetpack_id` component / 14 tiers), (5) horizontal flight
+deferred, (6) recipes flattened to the iron-tier chain, (7) guest
+flight untested (no second client).
+
+### Changelog for 0.2.3
+
+> Hover and throttle keybinds at pin `11cd443`: `H` toggles hover
+> (needs engine on + fuel; off unconditional), `,`/`.` step the
+> throttle 0.2 between 0.2 and 1.0 — registered via
+> `register_key_mapping`, pressed through `input_key` → the player's
+> own chat command, state kept as `ironjetpacks:hover` /
+> `ironjetpacks:throttle` on the worn stack. Proven in game with real
+> `ctl key` taps: key-enabled hover fell 4.06055 at vy_min −0.2258 vs
+> the hover-off free-fall vy_min −1.0248, sneak-descend vy_min −0.3939,
+> throttle 0.6 peaked at vy_max 0.2296 (restored 1.0); prior
+> flight/tank/bar legs green; `SELFTEST=1` inverts the hover rate.
+> 40 unit tests (5 new).
+
 ## Next slice
 
-Gap 3, verbatim: *"Hover/throttle keybinds are not wired (hover stays
-off; the engine has a command)."* Wire the hover toggle (and throttle if
-the pin's key surface allows) so the runtime's already-tested hover
-branches run in game. It fits the logic tier (same tick/input path, no
-new tier surface). In-game proof: enable hover on the worn jetpack, hold
-no ascend key airborne, and assert via `ctl state` that the player
-settles at the slow hover fall instead of falling; the hover-off control
-falls; a `SELFTEST=1` inversion must fail. Gate first on the pin's
-keybind/component surface for a hover switch reachable by an ordinary
-player (the engine component is the model), and record
-`blocked(<symbol>)` with grep evidence if that surface is absent.
+Gap 4, verbatim: *"One item fixed to the iron tier — no `jetpack_id`
+component / 14 tiers."* Gate first on the pin: can a native mod register
+a synced data component (`component_types` already registers
+`ironjetpacks:engine`) carrying a tier id, and create the 13 non-iron
+tier items/stats (capacity/usage/speeds per `ModJetpacks` upstream)
+without a second content format? It fits the logic tier (same item +
+tick path, component-gated like the engine). In-game proof: give a
+non-iron tier jetpack (e.g. diamond), assert the chest stack carries
+its tier component and tank capacity, rise at its `speedVert` with its
+own drain rate vs the iron control, and fail under `SELFTEST` inversion.
+If the component/registration surface is absent, record
+`blocked(<symbol>)` with grep evidence and keep 0.2.3 green.

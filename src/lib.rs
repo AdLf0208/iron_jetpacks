@@ -14,16 +14,32 @@ use std::sync::{Mutex, MutexGuard};
 use mod_api::{
     self, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandInvocation,
     CommandSource, Component, ComponentTypesEvent, Compound, EnergyHandler, EquipmentSlot, Flow,
-    GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, ItemBarEvent, ItemPart, ItemPlace,
-    ItemStack, PlayerInputEvent, PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, Tag, Text, Transaction,
+    GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, InputKeyEvent, ItemBarEvent, ItemPart,
+    ItemPlace, ItemStack, KeyAction, KeyRegistration, PlayerInputEvent, PlayerRef,
+    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
+    ServerHost, Tag, Text, Transaction,
 };
-use runtime::{Action, Flags, IRON, Input, State, input_from_flags, item_bar, parse, step};
+use runtime::{
+    Action, Flags, IRON, Input, State, input_from_flags, item_bar, key_presses, parse, set_hover,
+    step, throttle_down, throttle_up, toggle_hover,
+};
 
 /// The single 26.1 jetpack item; the port fixes its tier to iron.
 const ITEM: &str = "ironjetpacks:jetpack";
 /// The mod's own item component: the engine switch (upstream `JETPACK_ENGINE`).
 const ENGINE: &str = "ironjetpacks:engine";
+/// The hover-mode switch (upstream `JETPACK_HOVER`, default off).
+const HOVER: &str = "ironjetpacks:hover";
+/// The throttle (upstream `JETPACK_THROTTLE`, default 1.0).
+const THROTTLE: &str = "ironjetpacks:throttle";
+/// Registered keybind ids and upstream defaults (`KeybindHandler` in the
+/// 1.21.1 jar: hover GLFW 72 = H, increment 46 = `.`, decrement 44 = `,`).
+const HOVER_KEY: &str = "hover";
+const HOVER_KEY_DEFAULT: &str = "key.keyboard.h";
+const THROTTLE_UP_KEY: &str = "increment_throttle";
+const THROTTLE_UP_DEFAULT: &str = "key.keyboard.period";
+const THROTTLE_DOWN_KEY: &str = "decrement_throttle";
+const THROTTLE_DOWN_DEFAULT: &str = "key.keyboard.comma";
 /// Where the item's energy lives, as the retired bundle's item-energy buffer kept it.
 const CUSTOM_DATA: &str = "minecraft:custom_data";
 const ENERGY_KEY: &str = "horizon_energy";
@@ -36,6 +52,7 @@ struct Mod;
 #[derive(Default)]
 struct Store {
     jump_held: BTreeMap<u128, bool>,
+    sneak_held: BTreeMap<u128, bool>,
     guest_input: BTreeMap<u128, Flags>,
 }
 
@@ -121,8 +138,66 @@ fn with_energy(stack: &mut ItemStack, amount: u32) {
     }
 }
 
+/// The hover-mode switch, kept as a byte like the engine (`1b` on).
+struct Hover;
+
+impl Component for Hover {
+    type Value = bool;
+
+    fn id(&self) -> &str {
+        HOVER
+    }
+
+    fn decode(&self, value: &Tag) -> Option<bool> {
+        match value {
+            Tag::Byte(on) => Some(*on != 0),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: bool) -> Tag {
+        Tag::Byte(i8::from(value))
+    }
+}
+
+/// The throttle, kept as a double (upstream `JETPACK_THROTTLE`); a float
+/// tag reads the same way.
+struct Throttle;
+
+impl Component for Throttle {
+    type Value = f64;
+
+    fn id(&self) -> &str {
+        THROTTLE
+    }
+
+    fn decode(&self, value: &Tag) -> Option<f64> {
+        match value {
+            Tag::Double(bits) => Some(f64::from_bits(*bits)),
+            Tag::Float(bits) => Some(f64::from(f32::from_bits(*bits))),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: f64) -> Tag {
+        Tag::Double(value.to_bits())
+    }
+}
+
 fn engine_on(stack: &ItemStack) -> bool {
     stack.get(&Engine).unwrap_or(false)
+}
+
+fn hover_on(stack: &ItemStack) -> bool {
+    stack.get(&Hover).unwrap_or(false)
+}
+
+/// The stack's throttle; upstream's default is 1.0.
+fn throttle_of(stack: &ItemStack) -> f64 {
+    stack
+        .get(&Throttle)
+        .filter(|value: &f64| value.is_finite())
+        .unwrap_or(1.0)
 }
 
 /// Whether the stack is this port's jetpack item.
@@ -132,6 +207,14 @@ fn is_jetpack(host: &dyn ServerHost, stack: &ItemStack) -> bool {
 
 fn with_engine(stack: &mut ItemStack, on: bool) {
     let _ = stack.set(&Engine, on);
+}
+
+fn with_hover(stack: &mut ItemStack, on: bool) {
+    let _ = stack.set(&Hover, on);
+}
+
+fn with_throttle(stack: &mut ItemStack, throttle: f64) {
+    let _ = stack.set(&Throttle, throttle);
 }
 
 /// `ITEM_ENERGY` for the jetpack: the iron tier's tank, read and written in the
@@ -205,7 +288,11 @@ fn input_for(host: &dyn ServerHost, player: PlayerRef) -> Input {
                 .get(&player.uuid())
                 .copied()
                 .unwrap_or(false),
-            down: false,
+            down: store
+                .sneak_held
+                .get(&player.uuid())
+                .copied()
+                .unwrap_or(false),
             sprint: sprinting,
             on_ground,
             in_water,
@@ -234,9 +321,9 @@ fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
     let velocity = player.entity().velocity(host).unwrap_or([0.0; 3]);
     let before = State {
         engine_on: engine_on(&stack),
-        hover: false,
+        hover: hover_on(&stack),
         creative: mode == GameMode::Creative,
-        throttle: 1.0,
+        throttle: throttle_of(&stack),
         fuel: energy(&stack),
     };
     let stepped = step(&IRON, before, input_for(&*host, player), velocity[1]);
@@ -308,7 +395,8 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
         Action::Unknown => {}
         Action::Bad => feedback(
             host,
-            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off]".to_owned(),
+            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off] | /ironjetpacks hover [on|off] | /ironjetpacks throttle [up|down]"
+                .to_owned(),
         ),
         Action::Query => feedback(
             host,
@@ -342,6 +430,48 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
                 format!("Iron Jetpacks: engine {}", if on { "on" } else { "off" }),
             );
         }
+        Action::ToggleHover | Action::SetHover(_) => {
+            let creative = player.game_mode(host) == Some(GameMode::Creative);
+            let on = match action {
+                Action::SetHover(target) => set_hover(
+                    hover_on(&stack),
+                    target,
+                    engine_on(&stack),
+                    energy(&stack),
+                    creative,
+                ),
+                _ => toggle_hover(
+                    hover_on(&stack),
+                    engine_on(&stack),
+                    energy(&stack),
+                    creative,
+                ),
+            };
+            let mut one = stack;
+            with_hover(&mut one, on);
+            let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
+            feedback(
+                host,
+                format!("Iron Jetpacks: hover {}", if on { "on" } else { "off" }),
+            );
+        }
+        Action::QueryThrottle => feedback(
+            host,
+            format!("Iron Jetpacks: throttle {:.1}", throttle_of(&stack)),
+        ),
+        Action::ThrottleUp | Action::ThrottleDown => {
+            let stepped = match action {
+                Action::ThrottleUp => throttle_up(throttle_of(&stack)),
+                _ => throttle_down(throttle_of(&stack)),
+            };
+            let mut one = stack;
+            with_throttle(&mut one, stepped);
+            let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
+            feedback(
+                host,
+                format!("Iron Jetpacks: throttle {stepped:.1}"),
+            );
+        }
     }
 }
 
@@ -363,6 +493,21 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let jetpack = r.item_key(ITEM);
         r.item_part(jetpack, JetpackBar);
+        // Upstream's keybinds (`KeybindHandler`): hover toggle and the two
+        // throttle steps. A press sends the matching command as the player's
+        // own chat (see `input_key`), the route utilityvest proved at this
+        // pin; the labels are the carried lang keys.
+        r.register_key_mapping(
+            KeyRegistration::new(HOVER_KEY, HOVER_KEY_DEFAULT).label("keybind.ironjetpacks.hover"),
+        );
+        r.register_key_mapping(
+            KeyRegistration::new(THROTTLE_UP_KEY, THROTTLE_UP_DEFAULT)
+                .label("keybind.ironjetpacks.increment_throttle"),
+        );
+        r.register_key_mapping(
+            KeyRegistration::new(THROTTLE_DOWN_KEY, THROTTLE_DOWN_DEFAULT)
+                .label("keybind.ironjetpacks.decrement_throttle"),
+        );
         r.item_capability(
             &ITEM_ENERGY,
             ITEM,
@@ -376,22 +521,46 @@ impl Hooks for Mod {
 
     fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
         event.types.push(ENGINE.to_owned());
+        event.types.push(HOVER.to_owned());
+        event.types.push(THROTTLE.to_owned());
     }
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
         let Some(player) = host.local_player() else {
             return;
         };
-        let down = host
-            .mapping("key.jump")
-            .ok()
-            .flatten()
-            .is_some_and(|mapping| mapping.down);
+        let held = |name: &str| {
+            host.mapping(name)
+                .ok()
+                .flatten()
+                .is_some_and(|mapping| mapping.down)
+        };
+        let jump = held("key.jump");
+        let sneak = held("key.shift");
         let mut guard = store();
-        guard
-            .get_or_insert_with(Store::default)
-            .jump_held
-            .insert(player.uuid(), down);
+        let store = guard.get_or_insert_with(Store::default);
+        store.jump_held.insert(player.uuid(), jump);
+        store.sneak_held.insert(player.uuid(), sneak);
+    }
+
+    /// A press of a registered keybind sends its command as the player's own
+    /// chat, so the server runs it acting-player-scoped (`run_mod_command`).
+    /// `input_key` fires for window and control-socket keys alike at this
+    /// pin; the bound key is read back with `mod_key` (the player's saved
+    /// binding or the declared default), as utilityvest does.
+    fn input_key(&self, host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
+        if event.action != KeyAction::Press {
+            return;
+        }
+        let bound = |id: &str| host.mod_key("ironjetpacks", id).map(|(key, _mods)| key);
+        let layout = event.layout_key;
+        if key_presses(bound(HOVER_KEY).as_deref(), event.key, layout, true) {
+            let _ = host.send_chat("/ironjetpacks hover");
+        } else if key_presses(bound(THROTTLE_UP_KEY).as_deref(), event.key, layout, true) {
+            let _ = host.send_chat("/ironjetpacks throttle up");
+        } else if key_presses(bound(THROTTLE_DOWN_KEY).as_deref(), event.key, layout, true) {
+            let _ = host.send_chat("/ironjetpacks throttle down");
+        }
     }
 
     fn player_input(&self, _host: &mut dyn ServerHost, event: &mut PlayerInputEvent<'_>) {
@@ -418,6 +587,19 @@ impl Hooks for Mod {
         event
             .commands
             .push(Command::new("ironjetpacks engine <on:boolean>"));
+        event.commands.push(Command::new("ironjetpacks hover"));
+        // Literal on/off subcommands, not a boolean argument: the game's
+        // boolean parser takes true/false, so `hover off` was refused by
+        // the tree before our parser ever saw it (measured in game).
+        event.commands.push(Command::new("ironjetpacks hover on"));
+        event.commands.push(Command::new("ironjetpacks hover off"));
+        event.commands.push(Command::new("ironjetpacks throttle"));
+        event
+            .commands
+            .push(Command::new("ironjetpacks throttle up"));
+        event
+            .commands
+            .push(Command::new("ironjetpacks throttle down"));
     }
 
     fn run_mod_command(

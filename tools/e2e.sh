@@ -27,9 +27,20 @@
 #   * an empty item tank with the engine on must not thrust: the last control,
 #     which isolates the fuel from the engine.
 # `NO_JETPACK=1` removes the chest item before the flight phase: the same
-# assertion must then fail, proving the check can fail. `SELFTEST=1` instead
-# inverts the item-bar width expectation below (the flight legs keep their
-# in-run differential controls), so the bar check must fail.
+# assertion must then fail, proving the check can fail. `SELFTEST=1` inverts
+# the hover fall-rate expectation below (and the later item-bar width
+# expectation the default leg asserts), so the hover check must fail first.
+# The hover/throttle phases (gap 3): `/ironjetpacks hover` puts the
+# `ironjetpacks:hover` component on the worn stack; airborne with no key
+# held the player then settles at the slow hover fall (vy > -0.2/tick,
+# fuel draining), while the hover-off control from the same height free
+# falls (vy < -0.5/tick). A real `ctl key h tap` must toggle the same
+# component through the registered keybind (`input_key` -> `send_chat` ->
+# the hover command), and held sneak in hover falls at the descend speed.
+# Two `ctl key key.keyboard.comma tap` presses step the throttle to 0.6, which the
+# `ctl state` ascent vy proves (steady ~0.246/tick, not 0.41); two period
+# taps restore 1.0. If `ctl` cannot send a key, these legs fail loudly
+# rather than falling back silently.
 # The item-bar phase sets the tank to 400000/800000 FE, opens the inventory
 # `--offscreen`, screenshots it and parses the bar's foreground run and its
 # black background in the chest slot: width 7 yellow at half charge. After a
@@ -92,6 +103,21 @@ chest_components() { chest_stack | jq -r '.components // ""'; }
 chest_energy() { chest_components | grep -o 'horizon_energy:[0-9]*' | head -1 | cut -d: -f2 || true; }
 # The FE reading of the last `/ironjetpacks fuel` reply, empty if none.
 query_fuel() { messages | grep 'Iron Jetpacks:.*FE, engine' | head -1 | grep -o '[0-9]* / 800000' | cut -d' ' -f1 || true; }
+
+# Sample vy and feet-y N times with no key held; echo "vy_min y_start y_end".
+fall_sample() { # fall_sample LABEL N
+    local label=$1 n=$2 i y0 y1 v vmin=999
+    y0=$(feet_y)
+    y1=$y0
+    for i in $(seq 1 "$n"); do
+        sleep 0.2
+        v=$(vel_y)
+        y1=$(feet_y)
+        echo "  fall[$label] t=$i y=$y1 vy=$v" >&2
+        vmin=$(awk -v a="$vmin" -v b="$v" 'BEGIN { print (b < a) ? b : a }')
+    done
+    echo "$vmin $y0 $y1"
+}
 
 # Hold the jump key and sample the feet for one second; echo the peak.
 hold_and_sample() { # hold_and_sample PHASE
@@ -222,7 +248,7 @@ arena() {
     ctl command "tp @s 0.5 100 0.5"
     ctl wait 5
     ctl command "fill -8 99 -8 8 99 8 minecraft:stone"
-    ctl command "fill -8 100 -8 8 116 8 minecraft:air"
+    ctl command "fill -8 100 -8 8 150 8 minecraft:air"
     ctl command "kill @e[type=!player]"
     floor=
     for _ in $(seq 1 40); do
@@ -408,6 +434,142 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v a="$before_edge" -v b="$released_one" 'BEGIN { exit !(b < a) }' \
         || fail "the held edge did not spend fuel ($before_edge -> $released_one)"
 
+    echo "== hover: the command puts ironjetpacks:hover on the worn stack =="
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    ctl chat "/ironjetpacks hover" >/dev/null
+    ctl wait 3
+    hover_reply=$(messages | grep 'Iron Jetpacks: hover on' | head -1 || true)
+    echo "  hover reply: ${hover_reply:-none}"
+    [ -n "$hover_reply" ] || fail "the hover toggle did not turn hover on"
+    echo "  chest stack with hover: $(chest_stack)"
+    chest_components | grep -q 'ironjetpacks:hover.:1b' \
+        || fail "the chest stack carries no ironjetpacks:hover:1b after the toggle: $(chest_stack)"
+
+    echo "== hover: airborne with no key held settles at the slow hover fall =="
+    ctl command "tp @s 0.5 125 0.5" >/dev/null
+    sleep 2
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    hover_fuel_before=$(query_fuel)
+    [ -n "$hover_fuel_before" ] || fail "no fuel reading before the hover phase"
+    read -r hover_vmin hover_y0 hover_y1 <<<"$(fall_sample hover 10)"
+    hover_fall=$(rise "$hover_y0" "$hover_y1")
+    echo "  hover fall: vy_min $hover_vmin, y $hover_y0 -> $hover_y1 (fell $hover_fall), fuel before $hover_fuel_before"
+    if [ "${SELFTEST:-0}" = 1 ]; then
+        echo "  SELFTEST=1: inverting the hover expectation to a free-fall vy_min < -0.6"
+        awk -v v="$hover_vmin" 'BEGIN { exit !(v < -0.6) }' \
+            || fail "SELFTEST hover inversion: vy_min $hover_vmin, expected < -0.6 (slow hover fell $hover_fall blocks)"
+    fi
+    awk -v v="$hover_vmin" 'BEGIN { exit !(v > -0.45) }' \
+        || fail "hover did not slow the fall: vy_min $hover_vmin (target -0.075/tick; sampled vy lags the push-sync target, free fall passes -0.6)"
+    awk -v f="$hover_fall" 'BEGIN { exit !(f > 0.5 && f < 14) }' \
+        || fail "hover fall distance $hover_fall is outside the slow-hover window"
+    awk -v y="$(feet_y)" 'BEGIN { exit !(y > 102) }' \
+        || fail "the hover leg landed (y=$(feet_y)); the fall was not held airborne long enough to measure"
+    ctl chat "/ironjetpacks fuel" >/dev/null
+    ctl wait 3
+    hover_fuel_after=$(query_fuel)
+    [ -n "$hover_fuel_after" ] || fail "no fuel reading after the hover phase"
+    awk -v a="$hover_fuel_before" -v b="$hover_fuel_after" 'BEGIN { exit !(b < a) }' \
+        || fail "hovering did not drain fuel ($hover_fuel_before -> $hover_fuel_after)"
+    echo "  hover drained fuel $hover_fuel_before -> $hover_fuel_after"
+
+    echo "== hover-off control: the same fall from the same height is free fall =="
+    ctl chat "/ironjetpacks hover off" >/dev/null
+    ctl wait 3
+    hover_off_reply=$(messages | grep 'Iron Jetpacks: hover off' | head -1 || true)
+    echo "  hover-off reply: ${hover_off_reply:-none}"
+    [ -n "$hover_off_reply" ] || fail "the hover-off command did not answer"
+    ctl command "tp @s 0.5 110 0.5" >/dev/null
+    sleep 0.5
+    read -r control_vmin control_y0 control_y1 <<<"$(fall_sample hover-off 10)"
+    control_fall=$(rise "$control_y0" "$control_y1")
+    echo "  hover-off fall: vy_min $control_vmin, y $control_y0 -> $control_y1 (fell $control_fall)"
+    awk -v v="$control_vmin" 'BEGIN { exit !(v < -0.6) }' \
+        || fail "the hover-off control did not free-fall: vy_min $control_vmin"
+    for _ in $(seq 1 40); do
+        [ "$(ctl state | jq -r '.player.on_ground')" = "true" ] && break
+        sleep 0.25
+    done
+    ctl command "effect give @s minecraft:instant_health 1 10" >/dev/null 2>&1 || true
+    ctl wait 5
+    echo "  landed, health $(health)"
+
+    echo "== keybind: a real ctl key h tap toggles hover on the stack =="
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    ctl key h tap >/dev/null || fail "ctl key h tap was refused"
+    sleep 1
+    ctl wait 5
+    key_hover_reply=$(messages | grep 'Iron Jetpacks: hover on' | head -1 || true)
+    echo "  chest stack after ctl key h: $(chest_stack)"
+    chest_components | grep -q 'ironjetpacks:hover.:1b' \
+        || fail "ctl key h did not turn hover on through the keybind (latest reply: ${key_hover_reply:-none})"
+    ctl command "tp @s 0.5 120 0.5" >/dev/null
+    sleep 2
+    read -r key_vmin key_y0 key_y1 <<<"$(fall_sample key-hover 6)"
+    key_fall=$(rise "$key_y0" "$key_y1")
+    echo "  key-hover fall: vy_min $key_vmin, y $key_y0 -> $key_y1 (fell $key_fall)"
+    awk -v v="$key_vmin" 'BEGIN { exit !(v > -0.45) }' \
+        || fail "the key-enabled hover did not slow the fall: vy_min $key_vmin"
+
+    echo "== hover descend: held sneak in hover falls at the descend speed =="
+    ctl key shift down >/dev/null || fail "ctl key shift down was refused"
+    sleep 0.4
+    read -r desc_vmin desc_y0 desc_y1 <<<"$(fall_sample hover-descend 6)"
+    ctl key shift up >/dev/null || true
+    echo "  hover-descend fall: vy_min $desc_vmin, y $desc_y0 -> $desc_y1"
+    awk -v v="$desc_vmin" 'BEGIN { exit !(v < -0.2 && v > -0.75) }' \
+        || fail "held sneak in hover did not fall at the descend speed (target -0.25/tick): vy_min $desc_vmin"
+    ctl key h tap >/dev/null || fail "ctl key h tap (off) was refused"
+    sleep 1
+    ctl wait 5
+    if chest_components | grep -q 'ironjetpacks:hover.:1b'; then
+        fail "the second ctl key h tap did not turn hover off: $(chest_stack)"
+    fi
+    echo "  second ctl key h tap turned hover off: $(chest_stack)"
+    ctl command "tp @s 0.5 100.5 0.5" >/dev/null
+    sleep 1.5
+
+    echo "== throttle: ctl key comma/period step the worn stack's throttle =="
+    ctl chat "/ironjetpacks fuel 800000" >/dev/null
+    ctl wait 3
+    ctl key key.keyboard.comma tap >/dev/null || fail "ctl key key.keyboard.comma tap was refused"
+    sleep 1
+    ctl key key.keyboard.comma tap >/dev/null || fail "ctl key key.keyboard.comma tap (2) was refused"
+    sleep 1
+    ctl wait 5
+    thr_reply=$(messages | grep 'Iron Jetpacks: throttle' | head -1 || true)
+    thr_val=$(echo "$thr_reply" | grep -o 'throttle [0-9.]*' | cut -d' ' -f2 || true)
+    echo "  throttle after two comma taps: ${thr_reply:-none} (value ${thr_val:-none})"
+    [ -n "$thr_val" ] || fail "no throttle reading after the comma taps"
+    awk -v v="$thr_val" 'BEGIN { d = v - 0.6; if (d < 0) d = -d; exit !(d < 0.01) }' \
+        || fail "throttle is $thr_val after two decrement steps, expected 0.6"
+    thr_vmax=0
+    ctl key space down >/dev/null
+    for tick in $(seq 1 10); do
+        sleep 0.1
+        thr_vy=$(vel_y)
+        echo "  throttle-ascent t=$tick vy=$thr_vy" >&2
+        thr_vmax=$(awk -v a="$thr_vmax" -v b="$thr_vy" 'BEGIN { print (b > a) ? b : a }')
+    done
+    ctl key space up >/dev/null
+    sleep 1.5
+    echo "  throttle 0.6 ascent vy_max $thr_vmax (steady-state expectation 0.246, full throttle 0.41)"
+    awk -v v="$thr_vmax" 'BEGIN { exit !(v > 0.1 && v < 0.3) }' \
+        || fail "the ascent at throttle 0.6 peaked at vy $thr_vmax, expected the throttled band (0.1, 0.3)"
+    ctl key key.keyboard.period tap >/dev/null || fail "ctl key key.keyboard.period tap was refused"
+    sleep 1
+    ctl key key.keyboard.period tap >/dev/null || fail "ctl key key.keyboard.period tap (2) was refused"
+    sleep 1
+    ctl wait 5
+    thr_restored=$(messages | grep 'Iron Jetpacks: throttle' | head -1 || true)
+    thr_restored_val=$(echo "$thr_restored" | grep -o 'throttle [0-9.]*' | cut -d' ' -f2 || true)
+    echo "  throttle after two period taps: ${thr_restored:-none} (value ${thr_restored_val:-none})"
+    awk -v v="$thr_restored_val" 'BEGIN { d = v - 1.0; if (d < 0) d = -d; exit !(d < 0.01) }' \
+        || fail "throttle is ${thr_restored_val:-unread} after two increment steps, expected 1.0"
+
     echo "== item bar: half charge (400000/800000) shows the derived bar =="
     ctl chat "/ironjetpacks fuel 400000" >/dev/null
     ctl wait 3
@@ -492,7 +654,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$empty_armed_rise" 'BEGIN { exit !(r <= 1.6) }' \
         || fail "an empty item tank still thrust $empty_armed_rise blocks with the engine on"
 
-    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
+    echo "PASS: jetpack rose $thrust blocks with the engine on and a charged item tank; the disabled control (no jetpack) rose $plain; the fresh empty tank and the engine-off control rose $empty and $engine_off; the tank drained on the item to $fuel_after (stack horizon_energy $post_energy, matching the query), held at $released_one while the key was released, and an empty tank with the engine on rose only $empty_armed_rise; hover fell $hover_fall blocks at vy_min $hover_vmin vs the hover-off control vy_min $control_vmin, key-enabled hover fell $key_fall at vy_min $key_vmin and sneak-descend vy_min $desc_vmin, throttle $thr_val gave ascent vy_max $thr_vmax (restored $thr_restored_val); the item bar parsed ${bar_parsed_before} GUI px at $bar_fuel_before FE and ${bar_parsed_after} GUI px at $bar_fuel_after FE after a $bar_delta FE drain (expected $bar_want_before -> $bar_want_after); unmodded control refused the jetpack id: $CONTROL_REFUSED"
 else
     fail "the counterfactual rose $thrust blocks without a jetpack: the flight check is not fail-capable"
 fi
