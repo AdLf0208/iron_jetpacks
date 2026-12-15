@@ -124,9 +124,24 @@ chest_energy() { chest_components | grep -o 'horizon_energy:[0-9]*' | head -1 | 
 # The FE reading of the last `/ironjetpacks fuel` reply, empty if none.
 query_fuel() { messages | grep 'Iron Jetpacks:.*FE, engine' | head -1 | grep -o '[0-9]* / 800000' | cut -d' ' -f1 || true; }
 
-# Sample vy and feet-y N times with no key held; echo "vy_min y_start y_end".
+# Median of the vy samples passed as arguments. Sampled client vy lags the
+# server's per-tick hover push-sync (target -0.075/tick for iron), so between
+# syncs gravity accumulates and a single sample can excursion to about
+# -0.45..-0.54 while the median stays at the push target class (-0.08..-0.23
+# measured, hosted run 49450746494 + fmthover gate runs). The hover legs
+# therefore assert on the median (bound -0.45, unchanged) plus a vy_min floor
+# (-0.75: ~9 unsynced gravity ticks; a hover that truly does not thrust
+# crosses it within the first samples, as the hover-off control's -1.02 does).
+vy_median() {
+    printf '%s\n' "$@" | sort -n | awk '{ a[NR] = $1 } END {
+        lo = int((NR + 1) / 2); hi = int((NR + 2) / 2)
+        print (a[lo] + a[hi]) / 2 }'
+}
+
+# Sample vy and feet-y N times with no key held; echo "vy_min vy_median y_start y_end".
 fall_sample() { # fall_sample LABEL N
     local label=$1 n=$2 i y0 y1 v vmin=999
+    local -a samples=()
     y0=$(feet_y)
     y1=$y0
     for i in $(seq 1 "$n"); do
@@ -134,9 +149,10 @@ fall_sample() { # fall_sample LABEL N
         v=$(vel_y)
         y1=$(feet_y)
         echo "  fall[$label] t=$i y=$y1 vy=$v" >&2
+        samples+=("$v")
         vmin=$(awk -v a="$vmin" -v b="$v" 'BEGIN { print (b < a) ? b : a }')
     done
-    echo "$vmin $y0 $y1"
+    echo "$vmin $(vy_median "${samples[@]}") $y0 $y1"
 }
 
 # Hold the jump key for one second; echo "peak_rise vy_max".
@@ -184,7 +200,7 @@ horiz_reset() {
 # One horizontal sampling window (10 samples, 0.1 s apart, as the vertical
 # windows). MODE: none (jump only) | forward (jump+w) | sprint (jump+w+ctrl)
 # | hoverfwd (w only, hover holds the altitude). Echoes
-# "dx dz dist rise vy_max vy_min vz_max" from the start position. Cross-leg
+# "dx dz dist rise vy_max vy_min vz_max vy_median" from the start position. Cross-leg
 # ratios are asserted on vz_max, not on dist: the window is wall-clock and
 # ctl latency varies run to run (measured: one run's diamond forward
 # travelled 66.4801 blocks against iron's 75.4284 while reaching the
@@ -193,6 +209,7 @@ horiz_reset() {
 horiz_window() { # horiz_window PHASE MODE
     local phase=$1 mode=$2
     local x0 z0 y0 x z y v vz peak vy_max=0 vy_min=999 vz_max=0
+    local -a vy_samples=()
     if [ "$mode" = sprint ]; then
         # Sprint engages only once already moving forward (measured: ctrl+w
         # from a standstill engaged in the default run — ~2x the forward
@@ -214,6 +231,7 @@ horiz_window() { # horiz_window PHASE MODE
         sleep 0.1
         x=$(feet_x); z=$(feet_z); y=$(feet_y); v=$(vel_y); vz=$(vel_z)
         echo "  $phase t=${tick} x=$x z=$z y=$y vy=$v vz=$vz" >&2
+        vy_samples+=("$v")
         peak=$(awk -v p="$peak" -v y="$y" 'BEGIN { print (y > p) ? y : p }')
         vy_max=$(awk -v m="$vy_max" -v v="$v" 'BEGIN { print (v > m) ? v : m }')
         vy_min=$(awk -v m="$vy_min" -v v="$v" 'BEGIN { print (v < m) ? v : m }')
@@ -226,7 +244,7 @@ horiz_window() { # horiz_window PHASE MODE
     dx=$(awk -v a="$x" -v b="$x0" 'BEGIN { print a - b }')
     dz=$(awk -v a="$z" -v b="$z0" 'BEGIN { print a - b }')
     dist=$(awk -v a="$dx" -v b="$dz" 'BEGIN { print sqrt(a*a + b*b) }')
-    printf '%s %s %s %s %s %s %s' "$dx" "$dz" "$dist" "$(rise "$peak" "$y0")" "$vy_max" "$vy_min" "$vz_max"
+    printf '%s %s %s %s %s %s %s %s' "$dx" "$dz" "$dist" "$(rise "$peak" "$y0")" "$vy_max" "$vy_min" "$vz_max" "$(vy_median "${vy_samples[@]}")"
 }
 
 # Hold the jump key and sample the feet for one second; echo the peak.
@@ -565,7 +583,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     ctl chat "/ironjetpacks fuel 800000" >/dev/null
     ctl wait 3
     horiz_reset
-    read -r nf_dx nf_dz nf_dist nf_rise nf_vy nf_vymin nf_vz <<<"$(horiz_window horiz-none none)"
+    read -r nf_dx nf_dz nf_dist nf_rise nf_vy nf_vymin nf_vz nf_vymed <<<"$(horiz_window horiz-none none)"
     echo "  iron no-forward control: dx $nf_dx dz $nf_dz dist $nf_dist, rise $nf_rise, vy_max $nf_vy, vz_max $nf_vz"
     awk -v d="$nf_dist" 'BEGIN { exit !(d < 1.0) }' \
         || fail "the no-forward control travelled $nf_dist blocks horizontally (dx $nf_dx dz $nf_dz)"
@@ -574,14 +592,14 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     awk -v r="$nf_rise" 'BEGIN { exit !(r > 2.0) }' \
         || fail "the no-forward control did not rise as before (rose $nf_rise)"
     horiz_reset
-    read -r fwd_dx fwd_dz fwd_dist fwd_rise fwd_vy fwd_vymin fwd_vz <<<"$(horiz_window horiz-forward forward)"
+    read -r fwd_dx fwd_dz fwd_dist fwd_rise fwd_vy fwd_vymin fwd_vz fwd_vymed <<<"$(horiz_window horiz-forward forward)"
     echo "  iron forward: dx $fwd_dx dz $fwd_dz dist $fwd_dist, rise $fwd_rise, vy_max $fwd_vy, vz_max $fwd_vz"
     awk -v d="$fwd_dist" 'BEGIN { exit !(d > 4.0) }' \
         || fail "forward flight at iron speedSide 0.14 travelled only $fwd_dist blocks in the window"
     awk -v dz="$fwd_dz" -v dx="$fwd_dx" 'BEGIN { a = dx < 0 ? -dx : dx; exit !(dz > 2*a && dz > 0) }' \
         || fail "forward flight is not z-dominant at yaw 0 (dx $fwd_dx dz $fwd_dz)"
     horiz_reset
-    read -r spr_dx spr_dz spr_dist spr_rise spr_vy spr_vymin spr_vz <<<"$(horiz_window horiz-sprint sprint)"
+    read -r spr_dx spr_dz spr_dist spr_rise spr_vy spr_vymin spr_vz spr_vymed <<<"$(horiz_window horiz-sprint sprint)"
     echo "  iron sprint: dx $spr_dx dz $spr_dz dist $spr_dist, rise $spr_rise, vy_max $spr_vy, vz_max $spr_vz"
     # Class check only here: iron's sprintSpeed is 1.1, inside this
     # window's run-to-run variance (the unengaged selftest run measured
@@ -669,7 +687,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     # ratio (assert > x1.15). SELFTEST inverts this expectation, so the
     # selftest run fails here on displacement.
     horiz_reset
-    read -r diah_dx diah_dz diah_dist diah_rise diah_vy diah_vymin diah_vz <<<"$(horiz_window horiz-diamond forward)"
+    read -r diah_dx diah_dz diah_dist diah_rise diah_vy diah_vymin diah_vz diah_vymed <<<"$(horiz_window horiz-diamond forward)"
     echo "  diamond forward: dx $diah_dx dz $diah_dz dist $diah_dist, rise $diah_rise, vy_max $diah_vy, vz_max $diah_vz"
     if [ "${SELFTEST:-0}" = 1 ]; then
         echo "  SELFTEST=1: inverting the horizontal expectation (diamond must not out-run iron)"
@@ -682,7 +700,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
         || fail "diamond forward travelled only $diah_dist blocks in the window"
     echo "== horizontal: diamond sprint vs diamond forward (sprintSpeed 1.8) =="
     horiz_reset
-    read -r dias_dx dias_dz dias_dist dias_rise dias_vy dias_vymin dias_vz <<<"$(horiz_window horiz-diamond-sprint sprint)"
+    read -r dias_dx dias_dz dias_dist dias_rise dias_vy dias_vymin dias_vz dias_vymed <<<"$(horiz_window horiz-diamond-sprint sprint)"
     echo "  diamond sprint: dx $dias_dx dz $dias_dz dist $dias_dist, rise $dias_rise, vy_max $dias_vy, vz_max $dias_vz"
     awk -v s="$dias_vz" -v f="$diah_vz" 'BEGIN { exit !(s > f * 1.3) }' \
         || fail "diamond sprint vz_max $dias_vz is not past diamond forward $diah_vz at sprintSpeed 1.8 (0.342/tick; travelled $dias_dist vs $diah_dist blocks)"
@@ -771,16 +789,16 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     ctl wait 3
     hover_fuel_before=$(query_fuel)
     [ -n "$hover_fuel_before" ] || fail "no fuel reading before the hover phase"
-    read -r hover_vmin hover_y0 hover_y1 <<<"$(fall_sample hover 10)"
+    read -r hover_vmin hover_vmed hover_y0 hover_y1 <<<"$(fall_sample hover 10)"
     hover_fall=$(rise "$hover_y0" "$hover_y1")
-    echo "  hover fall: vy_min $hover_vmin, y $hover_y0 -> $hover_y1 (fell $hover_fall), fuel before $hover_fuel_before"
+    echo "  hover fall: vy_min $hover_vmin, vy_median $hover_vmed, y $hover_y0 -> $hover_y1 (fell $hover_fall), fuel before $hover_fuel_before"
     if [ "${SELFTEST:-0}" = 1 ]; then
-        echo "  SELFTEST=1: inverting the hover expectation to a free-fall vy_min < -0.6"
-        awk -v v="$hover_vmin" 'BEGIN { exit !(v < -0.6) }' \
-            || fail "SELFTEST hover inversion: vy_min $hover_vmin, expected < -0.6 (slow hover fell $hover_fall blocks)"
+        echo "  SELFTEST=1: inverting the hover expectation to a free-fall vy_median < -0.6"
+        awk -v v="$hover_vmed" 'BEGIN { exit !(v < -0.6) }' \
+            || fail "SELFTEST hover inversion: vy_median $hover_vmed, expected < -0.6 (slow hover fell $hover_fall blocks)"
     fi
-    awk -v v="$hover_vmin" 'BEGIN { exit !(v > -0.45) }' \
-        || fail "hover did not slow the fall: vy_min $hover_vmin (target -0.075/tick; sampled vy lags the push-sync target, free fall passes -0.6)"
+    awk -v m="$hover_vmed" -v v="$hover_vmin" 'BEGIN { exit !(m > -0.45 && v > -0.75) }' \
+        || fail "hover did not slow the fall: vy_median $hover_vmed, vy_min $hover_vmin (target -0.075/tick; sampled vy lags the push-sync target, free fall passes -0.6)"
     awk -v f="$hover_fall" 'BEGIN { exit !(f > 0.5 && f < 14) }' \
         || fail "hover fall distance $hover_fall is outside the slow-hover window"
     awk -v y="$(feet_y)" 'BEGIN { exit !(y > 102) }' \
@@ -797,10 +815,10 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     ctl command "tp @s 0.5 125 0.5 0 0" >/dev/null
     ctl look 0 0 >/dev/null 2>&1 || true
     sleep 2
-    read -r hov_dx hov_dz hov_dist hov_rise hov_vy hov_vymin hov_vz <<<"$(horiz_window hover-forward hoverfwd)"
-    echo "  hover+forward: dx $hov_dx dz $hov_dz dist $hov_dist, vy_min $hov_vymin, vz_max $hov_vz"
-    awk -v v="$hov_vymin" 'BEGIN { exit !(v > -0.45) }' \
-        || fail "hover with forward held did not hold altitude: vy_min $hov_vymin"
+    read -r hov_dx hov_dz hov_dist hov_rise hov_vy hov_vymin hov_vz hov_vymed <<<"$(horiz_window hover-forward hoverfwd)"
+    echo "  hover+forward: dx $hov_dx dz $hov_dz dist $hov_dist, vy_min $hov_vymin, vy_median $hov_vymed, vz_max $hov_vz"
+    awk -v m="$hov_vymed" -v v="$hov_vymin" 'BEGIN { exit !(m > -0.45 && v > -0.75) }' \
+        || fail "hover with forward held did not hold altitude: vy_median $hov_vymed, vy_min $hov_vymin"
     awk -v d="$hov_dist" 'BEGIN { exit !(d > 3.0) }' \
         || fail "hover with forward held travelled only $d blocks horizontally at speedSide 0.14"
 
@@ -812,7 +830,7 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
     [ -n "$hover_off_reply" ] || fail "the hover-off command did not answer"
     ctl command "tp @s 0.5 110 0.5" >/dev/null
     sleep 0.5
-    read -r control_vmin control_y0 control_y1 <<<"$(fall_sample hover-off 10)"
+    read -r control_vmin control_vmed control_y0 control_y1 <<<"$(fall_sample hover-off 10)"
     control_fall=$(rise "$control_y0" "$control_y1")
     echo "  hover-off fall: vy_min $control_vmin, y $control_y0 -> $control_y1 (fell $control_fall)"
     awk -v v="$control_vmin" 'BEGIN { exit !(v < -0.6) }' \
@@ -837,16 +855,16 @@ if [ "${NO_JETPACK:-0}" != 1 ]; then
         || fail "ctl key h did not turn hover on through the keybind (latest reply: ${key_hover_reply:-none})"
     ctl command "tp @s 0.5 120 0.5" >/dev/null
     sleep 2
-    read -r key_vmin key_y0 key_y1 <<<"$(fall_sample key-hover 6)"
+    read -r key_vmin key_vmed key_y0 key_y1 <<<"$(fall_sample key-hover 6)"
     key_fall=$(rise "$key_y0" "$key_y1")
-    echo "  key-hover fall: vy_min $key_vmin, y $key_y0 -> $key_y1 (fell $key_fall)"
-    awk -v v="$key_vmin" 'BEGIN { exit !(v > -0.45) }' \
-        || fail "the key-enabled hover did not slow the fall: vy_min $key_vmin"
+    echo "  key-hover fall: vy_min $key_vmin, vy_median $key_vmed, y $key_y0 -> $key_y1 (fell $key_fall)"
+    awk -v m="$key_vmed" -v v="$key_vmin" 'BEGIN { exit !(m > -0.45 && v > -0.75) }' \
+        || fail "the key-enabled hover did not slow the fall: vy_median $key_vmed, vy_min $key_vmin"
 
     echo "== hover descend: held sneak in hover falls at the descend speed =="
     ctl key shift down >/dev/null || fail "ctl key shift down was refused"
     sleep 0.4
-    read -r desc_vmin desc_y0 desc_y1 <<<"$(fall_sample hover-descend 6)"
+    read -r desc_vmin desc_vmed desc_y0 desc_y1 <<<"$(fall_sample hover-descend 6)"
     ctl key shift up >/dev/null || true
     echo "  hover-descend fall: vy_min $desc_vmin, y $desc_y0 -> $desc_y1"
     awk -v v="$desc_vmin" 'BEGIN { exit !(v < -0.2 && v > -0.75) }' \

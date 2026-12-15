@@ -447,13 +447,7 @@ fn horizontal_push(tier: &Tier, input: Input, throttle: f64) -> Option<[f64; 2]>
         return None;
     }
     let sideways = tier.speed_side * if input.crouching { 0.5 } else { 1.0 } * throttle;
-    let forward_speed = sideways
-        * if input.sprint {
-            tier.sprint_speed
-        } else {
-            1.0
-        }
-        * throttle;
+    let forward_speed = sideways * if input.sprint { tier.sprint_speed } else { 1.0 } * throttle;
     let (mut local_x, mut local_z) = (0.0, 0.0);
     if input.forward {
         local_z += forward_speed;
@@ -1274,7 +1268,10 @@ mod tests {
         assert!(west[1].abs() < 1e-9, "west push has no z drift {west:?}");
         // Yaw 180 faces north (-z).
         let north = push_xz(step(&IRON, state(1_000), horizontal_input(180.0), 0.0));
-        assert!(north[1] < -0.139 && north[1] > -0.141, "north push {north:?}");
+        assert!(
+            north[1] < -0.139 && north[1] > -0.141,
+            "north push {north:?}"
+        );
     }
 
     #[test]
@@ -1285,7 +1282,10 @@ mod tests {
         back.forward = false;
         back.back = true;
         let back_push = push_xz(step(&IRON, state(1_000), back, 0.0));
-        assert!(back_push[0] == 0.0 && (back_push[1] + 0.112).abs() < 1e-12, "back push {back_push:?}");
+        assert!(
+            back_push[0] == 0.0 && (back_push[1] + 0.112).abs() < 1e-12,
+            "back push {back_push:?}"
+        );
         let mut left = horizontal_input(0.0);
         left.forward = false;
         left.left = true;
@@ -1306,7 +1306,10 @@ mod tests {
         assert!((iron[1] - 0.154).abs() < 1e-12, "iron sprint push {iron:?}");
         let diamond_tier = tier_by_id("ironjetpacks:diamond").expect("diamond tier");
         let flown = push_xz(step(&diamond_tier, state(1_000_000), input, 0.0));
-        assert!((flown[1] - 0.342).abs() < 1e-12, "diamond sprint push {flown:?}");
+        assert!(
+            (flown[1] - 0.342).abs() < 1e-12,
+            "diamond sprint push {flown:?}"
+        );
         // Sprint does not multiply sideways flight (`:81-87` use the plain
         // sideways speed even while sprinting).
         let mut left = horizontal_input(0.0);
@@ -1333,7 +1336,10 @@ mod tests {
         let mut slowed = state(1_000);
         slowed.throttle = 0.5;
         let forward = push_xz(step(&IRON, slowed, horizontal_input(0.0), 0.0));
-        assert!((forward[1] - 0.035).abs() < 1e-12, "throttled forward {forward:?}");
+        assert!(
+            (forward[1] - 0.035).abs() < 1e-12,
+            "throttled forward {forward:?}"
+        );
         let mut left = horizontal_input(0.0);
         left.forward = false;
         left.left = true;

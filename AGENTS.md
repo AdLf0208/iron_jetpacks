@@ -27,9 +27,10 @@ ports/tools/build-slot.sh run --job sdk-ij --port ports/ironjetpacks --step chec
   `build` packs the `.hmod`; it does **not** compile against the game — that is
   `horizon-launcher native-build . --instance <instance> --trust-native-code`, which is what
   `tools/e2e.sh`'s `GAME=` must point at.
-- **`src/runtime.rs` is byte-identical to the retired bundle's `runtime.rs` and must stay so**
-  (SHA-256 `6b83a735…8378`): the flight rules, the command parser and the guest-flag decoder live
-  there. New rule → a test in `runtime.rs`; new glue → a private fn in `lib.rs`.
+- **`src/runtime.rs` holds the flight rules, command parser and guest-flag decoder and must stay
+  rustfmt-clean** (`cargo fmt --check` green; its SHA-256 is recorded per slice in `notes.md` —
+  the retired bundle's byte-identical hash no longer applies since the tiers/horizontal slices).
+  New rule → a test in `runtime.rs`; new glue → a private fn in `lib.rs`.
 - Only the API the SDK publishes: read `.horizon/sdk/api/crates/horizon-mod-vocab/generated/` and
   `surface.json` (or `cargo horizon-mod hooks <text>`), never guess a name. Handle reads are
   inherent methods on the handle (`player.entity().velocity(host)`, `living.equipment(host, slot)`),

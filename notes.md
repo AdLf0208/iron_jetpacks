@@ -1464,16 +1464,412 @@ mod-metal tiers cannot craft vanilla-only (empty `c:ingots/*` tags,
 census-only). Gap 7 (guest flight untested, no second client) stays
 open, unclaimed.
 
+## Guest flight (2026-12-11, evidence-only — gap 7 closed)
+
+Gap 7 (*"Guest flight untested (no second client).")* is **closed** at
+pin `11cd443`. No publishing in this slice (the orchestrator appends
+to PR #1968). **No package change**: 0.2.6 is byte-identical after this
+slice (72,493 B, SHA-256
+`95d8f35caf1b3d10baf51fe6591baf681adf58783147847533e067428110911f`);
+no guest-flight defect was measured, so no bump (the evidence-only
+ruling). The deliverable is the two-client harness
+(`tools/e2e-guestflight.sh`) and its logs in
+`ports/_shared/evidence/ironjetpacks/guestflight/`.
+
+### Gate: two-client surfaces, measured first (nothing blocked)
+
+| Piece | Verdict | Evidence |
+|---|---|---|
+| Host LAN world | present | `ctl lan open [PORT] [commands] [force]` (`docs/horizon-ctl-commands.md:117`); `lan open 0 commands` answered the port in game |
+| Guest join (second socket/scratch home) | present | `ctl connect ADDRESS [NAME]` (`horizon-ctl-commands.md:114`); guest launched `--headless --name Bob` on the launcher env's `GSOCK` with its own scratch home, joined `127.0.0.1:<port>` (`wait-for loaded` + `state.player != null`) |
+| Guest `player_input` flag injection | present | Guest keys (`ctl key space/w down`) become flags on change (`crates/horizon-client/src/game/network/remote/player_state.rs:110-112` sends `PlayerInput`); map at `crates/horizon-protocol/src/packets/play.rs:1466` (forward 1, backward 2, left 4, right 8, jump 16, shift 32, sprint 64) = `FLAG_*` (`src/runtime.rs:477-483`), decoded `:506-516`; server dispatch `game/network/lan/mod.rs:2430-2438` when listened (hook `hooks/player_input.rs:5-11`, server-side listen); glue stores by UUID (`src/lib.rs:710-717`) and `input_for` prefers guest flags (`:336-350`) |
+| Guest push | present | `EntityRef::push` (`generated/mod_api_generated_host.rs:1311-1315`, "Adds `delta` to the entity's velocity"); glue `src/lib.rs:416-418` |
+| Guest state readback | present | `guest_ctl state` `player.position`/`velocity` (`horizon-ctl-commands.md:32`) drove every assertion below; guest chest read via `guest_ctl inventory` |
+
+### In-game proof at `11cd443` (`guestflight/e2e-default.log`, PASS + EXIT:0)
+
+Launcher game `native-11cd443-7057db91e094` (0.2.6, unchanged export);
+host (Alice, `--offscreen`) baselines first, then the headless guest
+(Bob) is equipped from the host console (`gamemode survival Bob`,
+`item replace entity Bob armor.chest with …[engine=1b,
+horizon_energy:800000]`) and driven only through his own socket. All
+values parsed from `ctl state`/`inventory`/`messages`:
+
+- **Host baselines (same run):** charged engine-on vertical (jump)
+  rose **15.6977**; forward (jump+w) travelled dz **96.5827** at
+  vz_max **1.4324**.
+- **Guest control:** full tank, engine off, jump held (flags **16**)
+  rose **1.2522** — the vanilla-jump band.
+- **Guest charged vertical (flags 16):** rose **22.85** blocks
+  (1.46× the host baseline window), vy_max 0.2403 sampled; the guest
+  chest stack drained on the item 800000 → **791120**.
+- **Guest charged forward (flags 16|1 = 17):** travelled dz
+  **129.768** (dx 0) at vz_max **1.4332** — the host forward leg's
+  vz_max 1.4324 to three digits (iron `speedSide` 0.14 push class);
+  fuel → 787760.
+- **Guest hover:** guest chat `/ironjetpacks hover` → `hover on`,
+  guest chest carries `ironjetpacks:hover:1b`; airborne fall vy_min
+  **−0.2997** (fell 7.67144) vs the guest hover-off control from the
+  same height vy_min **−1.9871** (free fall).
+- **Guest throttle:** two guest `/ironjetpacks throttle down` chats
+  (each awaited with `wait-for chat`) → replies `throttle 0.8` then
+  `0.6`, chest `ironjetpacks:throttle:0.6000000000000001d`; the
+  throttled jump window peaked at vy_max **0.1439** (band (0.1, 0.3);
+  full throttle is the 0.41 cap class).
+- **SELFTEST** (`guestflight/e2e-selftest.log`, `SELFTEST=1`):
+  inverts the guest charged-rise assertion → `FAIL: SELFTEST
+  guest-rise inversion: guest rose 23.5001 blocks charged (host
+  baseline rose 26.4244 in the same window shape)`, `EXIT:1`.
+
+Harness attempts kept as evidence (no product change for any):
+attempt 1 — arena fills raced chunk generation and the host fell and
+died (fixed by mirroring `tools/e2e.sh`'s floor-verification loop);
+attempt 2 — hover grep against JSON-escaped inventory components;
+attempts 3–4 — the guest hover-off control landed inside the settle
+sleep / paired pos+vel reads straddled the landing (fixed with
+one-state-call samples counting airborne velocities only, drop from
+140); attempts 5–6 — Bob died on that 40-block landing, so his
+throttle chats went in from the death screen ("the screen is dead";
+fixed with a resistance effect on the drop plus a respawn guard in
+`guest_reset`). The product needed no fix in any attempt: the guest
+push, flag decode and fuel accounting all behaved as built.
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `guestflight/`)
+
+`BUILD_LOCAL` unset for test/lint/check/fits (remote-forwarded);
+scoped local steps, as prior slices required: the launcher exports
+(`launcher-game.sh env`, the prebuilt 0.2.6 game under
+`~/.cache/horizon-e2e` — no rebuild, package unchanged) and both
+e2e legs (`BUILD_LOCAL=1`, same reason). No `cargo horizon-mod
+build`: evidence-only, the package is not re-cut.
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` | 0 | `test.log`: **57 passed** (suite unchanged; no Rust change) |
+| `cargo fmt` + `fmt --check` + `clippy --all-targets --offline -- -D warnings` | 0 | `lint.log`: 0 warnings (remote fmt apply+check; the untouched `runtime.rs` carries its pre-existing fmt diff locally, sources byte-identical before/after by sha256) |
+| `cargo horizon-mod check` (+JSON) + `fits` | 0 | `check.log`: 0.2.6, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0, JSON_EXIT:0, FITS_EXIT:0, package sha `95d8f35c…911f` |
+| `verify-sdk-package.py ironjetpacks` | 0 | 1/1 verified (package, packed runtime, tests, clippy, check, fits, skills gate) |
+
+### Gaps after this slice
+
+Gap 7 is closed (guest vertical/forward flight, guest fuel drain on
+the guest's own stack, guest hover and guest throttle all proven in
+game against host baselines measured in the same run). Remaining:
+(6a) upgrade input-component carry-over
+`blocked(content-assemble-carry-over)`; (6b) the six mod-metal tiers
+cannot craft vanilla-only (empty `c:ingots/*` tags, census-only);
+guest sprint/back/left/right/shift-descend flags are unit-decoded
+but not yet driven in game (the harness now exists to do it);
+sounds/particles deferred.
+Coverage: guest flight `tested` this run; flag-matrix completion
+and sounds/particles `not ported` (next slices below).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Guest flag matrix (2026-12-11, evidence-only — guestflight remainder closed)
+
+The guestflight remainder (*"guest sprint/back/left/right/shift-descend
+flags are unit-decoded but not yet driven in game"*) is **closed** at pin
+`11cd443`. No publishing in this slice (the orchestrator appends to
+PR #1968 when a behaviour version next lands). **No package change**:
+0.2.6 is byte-identical after this slice (72,493 B, SHA-256
+`95d8f35caf1b3d10baf51fe6591baf681adf58783147847533e067428110911f`);
+no guest-flag defect was measured, so no bump (the evidence-only
+ruling). The deliverable is the extended two-client harness
+(`tools/e2e-guestflight.sh`, same rig as guestflight — attempts 1–6
+harness lessons kept: arena floor-verification loop, one-state-call
+samples, unescaped-SNBT component greps, resistance + respawn guard)
+and its logs in `ports/_shared/evidence/ironjetpacks/guestmatrix/`.
+
+### Method: host baselines first, bands stated before playing
+
+Before the guest joins, the host measures same-window baselines in-leg
+(charged engine-on iron, yaw 0): vertical, forward, **sprint**
+(pre-engaged while moving: `w` 0.5 s, then `ctrl` 0.4 s, then the
+measured window — the `e2e.sh` `horiz_window` race fix), **back**,
+**left**, **right**, hover-slow fall and held-sneak descend (both
+re-dropped from y=140 for the descend sample). The harness then prints
+the expected guest bands derived from those host numbers **before any
+guest leg plays**; guest legs assert against the printed bands, never
+bands fitted to the guest.
+
+### In-game proof at `11cd443` (`guestmatrix/e2e-default.log`, PASS + `EXIT:0`)
+
+Launcher game `native-11cd443-7057db91e094` — the prebuilt 0.2.6 export
+under `~/.cache/horizon-e2e` **reused, not rebuilt** (scoped local
+steps only: `launcher-game.sh env` exports and the `BUILD_LOCAL=1` e2e
+legs). All values parsed from `ctl state`:
+
+- **Host baselines (same run):** vertical rise **9.8460**; forward dz
+  **38.3546** vz_max **1.3938**; sprint dz **35.196** vz_max **1.5681**
+  (iron `sprintSpeed` 1.1 class); back dz **−26.1011** vz_max
+  **1.08342** (0.8× class); left dx **28.0531** vx_max **1.4447**;
+  right dx **−29.5958** vx_max **1.4216**; hover vy_min **−0.2951**;
+  descend vy_min **−0.3939**.
+- **Stated bands (printed before the guest legs):** sprint vz_max in
+  **(1.25447, 2.11692)**; back vz_max in **(0.487539, 1.73347)**; left
+  vx_max in **(0.650101, 2.31147)**; right vx_max in **(0.63972,
+  2.27456)**; descend vy_min in **(−0.669699, −0.19697)**.
+- **Guest control:** engine off, jump (16): rose **1.2522** (stays —
+  the engine-off control from guestflight).
+- **Guest vertical (16):** rose **10.1719** vs host **9.8460**; fuel
+  800000 → **796160** on the guest chest stack.
+- **Guest forward (17):** dz **64.9656** (dx 0), vz_max **1.4218** vs
+  host forward **1.3938**.
+- **Guest sprint (16|1|64 = 81, pre-engaged while moving):** dz
+  **38.7628** (dx 0), vz_max **1.4991** — inside the stated host sprint
+  band and **1.054× the guest's own forward vz_max** (1.4218, same
+  two-game rig; attempt 1 showed the solo host forward leg reading
+  anomalously high at 1.4447 vs the guest's own forward 1.3415, so the
+  own-forward ratio is the sprint-class boundary).
+- **Guest back (16|2 = 18):** dz **−24.9301** (dx 0), vz_max
+  **1.07675** vs host back **1.08342**.
+- **Guest left (16|4 = 20):** dx **30.9915** (dz 0), vx_max **1.3415**
+  vs host left **1.4447**.
+- **Guest right (16|8 = 24):** dx **−33.8443** (dz 0), vx_max
+  **1.3574** vs host right **1.4216**.
+- **Guest hover + sneak-descend (32):** hover vy_min **−0.2258** vs
+  hover-off **−1.8245**; descend vy_min **−0.5849** (inside the stated
+  band), fall rate **1.61641** blocks/sample vs the guest's own
+  hover-slow **0.751956** (2.15×, asserted >1.25×). The fall-rate leg
+  replaces a vy_min comparison against the guest's own hover sample:
+  the guest's sampled vy oscillates around the hover target under
+  two-game load (attempt 1: hover vy_min −0.4361 vs descend −0.4294
+  while the descend fall rate was double).
+- **Guest throttle:** vy_max **0.1466** in the (0.1, 0.3) throttled
+  band, as in guestflight.
+- **SELFTEST** (`guestmatrix/e2e-selftest.log`, `SELFTEST=1`): inverts
+  the guest sprint vz class (expects ≤1.04× the guest forward class)
+  → `FAIL: SELFTEST guest-sprint inversion: guest sprint vz_max
+  1.5654599323418843 vs guest forward vz_max 1.2716064083227387
+  (host sprint 1.6930965024720748, host forward 1.454556552523958;
+  iron sprintSpeed 1.1 class)`, `EXIT:1` at the sprint leg. (The leg
+  queued ~40 min behind other build-slot jobs before running; no
+  second copy was started.)
+
+Harness attempt 1 (`guestmatrix/e2e-attempt1-descend-vymin.log`,
+harness defects only, no product change): the descend leg compared
+vy_min against the guest's oscillating hover-slow sample (−0.4294 vs
+−0.4361, band itself passed) and its continuing-fall window truncated
+on landing; the sprint threshold used the solo host forward leg
+(1.4447 that run vs the guest's own forward 1.3415). Fixed by the
+re-drop-from-140 descend method (host and guest alike), the fall-rate
+assert, and the own-forward sprint ratio above. All eight guest
+horizontal/vertical legs passed already in attempt 1 (sprint vz
+1.4910 vs host sprint 1.5213 that run).
+
+This run is headless for the guest (`--headless`, no screenshot of the
+guest): there is **no rendered guest frame to inspect**, so no visual
+claim is made; all assertions are parsed `ctl state` values. The host
+legs run `--offscreen` as before.
+
+### Ladder (through `ports/tools/build-slot.sh`, logs in `guestmatrix/`)
+
+`BUILD_LOCAL` unset for test/lint/check/fits (remote-forwarded);
+scoped local steps, as prior slices required: the launcher env export
+(prebuilt 0.2.6 game reused — no rebuild) and both e2e legs
+(`BUILD_LOCAL=1`). No `cargo horizon-mod build`: evidence-only, the
+package is not re-cut.
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo test --offline` | 0 | `test.log`: **57 passed** (suite unchanged; no Rust change) |
+| `cargo fmt` (remote apply) + `fmt --check`, clippy `-D warnings` | 0 | `lint.log`: 0 warnings (remote fmt apply+check as in guestflight; local sources byte-identical before/after by sha256) |
+| `cargo horizon-mod check` (+JSON), `fits` | 0 | `check.log`: 0.2.6, `native-1/11cd443…/e59da909…`, CHECK_EXIT:0, JSON_EXIT:0, FITS_EXIT:0, package sha `95d8f35c…911f` |
+
+Gates: `check-e2e-logs.py ironjetpacks --strict` exit 0 (38/38 ok);
+`check-slice.py ironjetpacks --strict` exit 0;
+`check-skills.py --notes ports/ironjetpacks` PASS.
+
+### Gaps after this slice
+
+The guest flag matrix remainder is closed (guest sprint/back/left/
+right/sneak-descend all driven in game against host same-window
+baselines). Remaining: (6a) upgrade input-component carry-over
+`blocked(content-assemble-carry-over)`; (6b) the six mod-metal tiers
+cannot craft vanilla-only (empty `c:ingots/*` tags, census-only);
+sounds/particles deferred.
+Coverage: guest flag matrix `tested` this run; sounds/particles
+`not ported` (next slice below).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Fmt debt + hover vy_min bound (2026-12-15, version 0.2.7) — Tier G blockers fixed
+
+Fixes the two Tier G blockers from hosted run 49450746494
+(`var/migration/github-actions-seventhprobe-ironjetpacks.md`): the ladder
+fmt diff in `src/runtime.rs` and the hover+forward `vy_min` assertion.
+Gate first, both blockers localized before any fix; logs in
+`ports/_shared/evidence/ironjetpacks/fmthover/`. Class/tier unchanged:
+content/logic (ledger), MIT rank 0. Queue at gate: local 5/5 running,
+16 waiting, no ironjetpacks lease (idle as briefed); compile steps
+Tier R (remote-forwarded), e2e Tier L scoped-local after a fresh
+forwarded refusal (below). Pin: Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`
++ mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`.
+
+### Gate verdicts (measured before fixing)
+
+- **Manifest pin gate:** the brief assumed the local port was already at
+  `7ec3f5b`; it was not — `horizon-mod.toml` still pinned `11cd443…`, and
+  the released-launcher build attempt refused it:
+  `pins horizon 11cd4438…, the launcher's Nightly is 7ec3f5b46c…` EXIT:5
+  (`gate-launcher-current-manifest.log`). The pin identity was flipped
+  (mixins unchanged) for the gate and proof runs; product `src/` was
+  untouched at the gate.
+- **fmt = format-only.** Forwarded `cargo fmt --check` EXIT:1
+  (`gate-fmt.log`): five hunks, `src/runtime.rs` only (lines 447, 1274,
+  1285, 1306, 1333), byte-identical to the hosted ladder diff — line
+  joins/splits only, no token change. Pin-independent (rustfmt over a
+  file unchanged since 0.2.6).
+- **hover = harness sampling statistic, not a product thrust defect.**
+  Two local gate runs on current product bytes (released launcher
+  0.2.110 direct, pin flip only): run 1 passed hover+forward
+  (vy_min −0.2667) but failed key-hover (vy_min −0.4534); run 2 failed
+  the plain hover leg (vy_min −0.5400). Distributions (min / median /
+  mean over the window):
+
+  | window | n | vy_min | vy_median | vy_mean |
+  |---|---:|---:|---:|---:|
+  | hosted hoverfwd (49450746494) | 10 | −0.4544 | −0.0751 | −0.1578 |
+  | hosted hover | 10 | −0.2443 | −0.1552 | −0.1604 |
+  | gate1 hover | 10 | −0.3741 | −0.1543 | −0.1599 |
+  | gate1 hoverfwd | 10 | −0.2667 | −0.1169 | −0.1397 |
+  | gate1 key-hover | 6 | −0.4534 | −0.1466 | −0.1762 |
+  | gate2 hover | 10 | −0.5400 | −0.2255 | −0.2444 |
+
+  Derivation: iron `speedHoverSlow` is 0.075 blocks/tick (upstream
+  `ModJetpacks.java:30` setStats row; `PlayerTickHandler.java:31,65-66`
+  `min(motionY + accel, -hoverSpeed)`), and the port's `step` sets
+  exactly that target every hover tick (`src/runtime.rs` hover branch,
+  accel 0.12×2.5 while motion_y < 0.3). Fuel drains on every hover tick
+  in all runs (asserted). The harness samples client vy every 0.1–0.2 s;
+  between server push-syncs vanilla gravity (−0.08/tick) accumulates, so
+  single samples excursion to −0.45…−0.54 (gate2 t=6) while the next
+  sample is back at ≥ −0.33 and the exact push target −0.07501678569248615
+  recurs verbatim in the sample series. The old `vy_min > −0.45` bound
+  therefore measured scheduler jitter on an extreme-value statistic:
+  3 of 6 windows crossed it randomly, on three different legs.
+
+### Fixes (minimal, at the proven layers)
+
+- **fmt:** `cargo fmt` applied (scoped-local lease; a forwarded apply
+  cannot pull sources back). `src/runtime.rs` SHA-256
+  `763f5cf0…` → `4e8c0da8…`; `src/lib.rs` unchanged (`c6ebb7fb…`). No
+  semantic edit — the five gate hunks are the whole diff.
+- **hover harness:** `fall_sample` and `horiz_window` now also return
+  vy_median (`tools/e2e.sh`, helper `vy_median`); the three hover legs
+  assert **median > −0.45 AND vy_min > −0.75**. The −0.45 bound is
+  unchanged numerically, moved from the window minimum to the median:
+  sustained hover sits at the −0.075 target class (medians −0.075…
+  −0.226 above), while a hover that truly sinks (free-fall control
+  vy_min −1.0248 at t=1 gate1, −1.0827 proof1) fails both predicates.
+  The −0.75 floor is about nine unsynced gravity ticks from target;
+  the worst legitimate excursion observed is −0.5400 (gate2). The
+  SELFTEST hover inversion now expects median < −0.6 (the recipe-tier
+  inversion still fires first in `SELFTEST=1`, as designed). No product
+  code changed for hover, so no product TDD fix and no upstream-defect
+  record: upstream's per-tick rule is what the port implements.
+
+### Ladder (logs in `fmthover/`, pipeline dir `20261215-071432`)
+
+Placement: queue-first rule applied — local queue deep (5/5, 17–18
+waiting) at every snapshot, so compile steps ran Tier R forwarded
+(`BUILD_LOCAL` unset, bare PATH `cargo`); the fmt apply and the e2e
+legs ran Tier L scoped-local, each after its logged forwarded refusal
+(fmt apply: forwarded steps cannot return source edits; e2e: fresh
+forwarded attempts died at the far-side export build,
+`EXPORT_BUILD_EXIT:7` / "the installed Nightly is not 7ec3f5b" — the
+known unsynced-Nightly gap, `proof1-forwarded-attempt.log`).
+
+| Step | Exit | Evidence |
+|---|---|---|
+| `cargo fmt --check` (gate, after fix clean) | 1 → 0 | `gate-fmt.log`; pipeline fmt PASS remote |
+| unit / clippy | 0 / 0 | pipeline `01-unit.log` (57 passed), `02-clippy.log` 0 warnings, remote |
+| `cargo horizon-mod build` ×2 in one lease + copy to port root | 0 | `build-x2.log`: BYTE_IDENTICAL_X2, sha256 `1cebfda9…`; check + fits at 7ec3f5b PASS same lease |
+| `local-pipeline.sh ironjetpacks` (rerun) | 0 | OVERALL PASS: unit/clippy/fmt/build/check/fits remote, verify-sdk-package PASS (packed runtime = tree `4e8c0da8…`), slice gate PASS, e2e-log gate PASS |
+| `check-e2e-logs.py ironjetpacks --strict` | 0 | 41/41 ok |
+
+Note: the pipeline's own build1/build2 compare is vacuous for this
+layout (it compares the port-root `.hmod`, while the SDK writes
+`target/horizon-mod/`); the in-lease manual build×2 above is the
+byte-identical proof, and `verify-sdk-package` (packed-vs-tree) is the
+gate that caught the stale package on the first pipeline run.
+
+### Package decision
+
+Bytes changed beyond the version string (fmt whitespace inside the
+packed `runtime.rs`, plus the 7ec3f5b pin recut the local proof
+requires), so this is a bump: **0.2.7**, verified unused (GitLab main
+registry entry for ironjetpacks lists only 0.2.0; `0.2.7` count 0; local
+head was 0.2.6). Delivered `ironjetpacks.hmod` in the port root:
+**72,493 B**, SHA-256
+`1cebfda947f6e6f878628d0f9e26a6cb5e0270e4850499ba7fcb4c0e967ba326`,
+118 entries, packed `src/runtime.rs` = tree `4e8c0da8…`. Previous
+0.2.6 package: 72,493 B, `95d8f35c…911f`. Publishable: yes, as an
+Update (dispatch-gate: ours on main) — not published by this slice; the
+orchestrator appends the record/changelog.
+
+### In-game proof at `7ec3f5b` (released launcher 0.2.110 direct, no override)
+
+Launcher game `native-7ec3f5b` rebuilt for 0.2.7 (`--rebuild`), then
+the full `tools/e2e.sh` twice consecutively, both PASS + EXIT:0, all
+prior families green in the same runs (flight/tank/tiers/hover/
+throttle/bar/horizontal/recipes, unmodded control refused):
+
+- **Proof 1** (`e2e-proof-1.log`): hover vy_min −0.2258, vy_median
+  −0.225792; hover+forward vy_min −0.2258, vy_median −0.225792,
+  dist 64.7523; key-hover vy_min −0.2258, vy_median −0.225792.
+- **Proof 2** (`e2e-proof-2.log`): hover vy_min −0.44191 (the old bound
+  would have passed by 0.008 — another near-miss), vy_median −0.155069;
+  hover+forward vy_min −0.35691, vy_median −0.0958659, dist 64.6624;
+  key-hover vy_min −0.37987, vy_median −0.193496; sneak-descend
+  vy_min −0.69871 (unchanged band).
+- **SELFTEST** (`e2e-selftest.log`, `SELFTEST=1`): `FAIL: wood_jetpack:
+  result jetpack_id ironjetpacks:wood … != ironjetpacks:copper`,
+  EXIT:1.
+- **Vision:** `itembar/bar-half-default.png` from proof 2 was read-opened:
+  the inventory shows the player wearing the jetpack with the yellow
+  bar segment under the chest-slot icon and the fuel/throttle chat
+  lines behind — agrees with the parsed 7 GUI px claim. The hover legs
+  are velocity-sampled; no visual claim is made for them beyond this
+  frame (the hosted probe's frame was setup-only, as recorded there).
+
+Coverage: fmt `tested` (ladder + gate diff), hover predicate `tested`
+(gate ×2 red on the old statistic, proof ×2 green, SELFTEST red);
+all prior families `tested` in the same proof runs. Remaining gaps
+unchanged: (6a) upgrade carry-over `blocked(content-assemble-carry-over)`,
+(6b) six mod-metal tiers census-only vanilla-only, sounds/particles
+deferred; `tools/e2e-guestflight.sh` still samples its own vy_min legs
+(own `fall_sample` copy — align it in a future guest slice).
+
+### Changelog for 0.2.7
+
+> Re-cut at pin 7ec3f5b (mixins e59da909, api 0.2), version 0.2.7. The
+> published source is now rustfmt-clean (five whitespace hunks in
+> runtime.rs, no semantic change), and the hover harness asserts the
+> median sampled vy plus a vy_min floor instead of the window minimum:
+> local gate runs on identical product bytes failed three different
+> hover legs on single-sample excursions to -0.45..-0.54 while every
+> window median sat at -0.075..-0.226 against the -0.075 hover target.
+> Proven in game twice at 7ec3f5b with the released launcher: hover
+> vy_median -0.225792 and -0.155069, hover+forward vy_median
+> -0.225792 and -0.0958659 (vy_min -0.2258 and -0.3569), prior
+> flight/tiers/throttle/bar/horizontal/recipe legs green; SELFTEST
+> inverted FAIL. 57 unit tests unchanged.
+
+Skills: superpowers/using-superpowers,systematic-debugging,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-Gap 7, verbatim: *"Guest flight untested (no second client)."* Gate
-first on a two-client harness at pin `11cd443` (host LAN world + a
-headless guest `horizon-ctl`, the shape other ports' two-client e2es
-use): drive the guest's jump/forward/sprint flags (`player_input`
-1/2/4/8/16/32/64, unit-decoded since 0.2.5) with the guest wearing a
-charged, engine-on jetpack and assert the guest's parsed `ctl state`
-rise/dx/dz against the host's same-window numbers, plus a guest
-hover/throttle leg. It fits the logic tier (same `step`, guest input
-already decoded in `runtime.rs`). If no second client can be driven
-at this pin, record `blocked(no-second-client)` with the harness
-evidence and keep 0.2.6 green.
+Tier G re-probe of ironjetpacks on the existing test branch
+(`test/github-actions-ironjetpacks`, run 49450746494 was red) once the
+0.2.7 source is published to the author repo main: assert hosted
+ladder fmt EXIT:0 and the hosted e2e `hover+forward` leg PASS with its
+vy_median quoted from `e2e-human.log` (the leg that failed at
+vy_min -0.45441661142003353 hosted, median -0.0751 in that same log).
+Trigger: 0.2.7 refreshed publish on repo main; the re-probe recreates
+or rebases the test branch from that main (manifest already names
+7ec3f5b, so no flip needed). If the hosted median is at or below
+-0.45 the verdict reopens as a product/pin hover investigation instead
+of a harness one. Also queued behind it: sounds/particles gate on the
+pin's client surfaces, and aligning `e2e-guestflight.sh` sampling.
