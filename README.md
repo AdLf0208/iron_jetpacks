@@ -1,18 +1,42 @@
 # Iron Jetpacks for Horizon
 
 A clean-room Rust port of **Iron Jetpacks 8.0.11** (`BlakeBr0/IronJetpacks`,
-MIT) — the iron tier's powered vertical flight and the iron-tier item/recipe
-chain. Wear the jetpack in the chest slot, switch its engine on, and hold jump
-to rise; the item's own 800,000 FE tank drains per thrust tick and cuts the
-lift when empty. `/ironjetpacks fuel [amount]` reads or sets the tank and
-`/ironjetpacks engine [on|off]` flips the engine.
+MIT) for Horizon (Minecraft 26.3). One `ironjetpacks:jetpack` chest item whose
+`ironjetpacks:jetpack_id` component selects among the fourteen upstream tiers;
+wear it, switch its engine on and hold jump to fly, with vertical thrust,
+WASD horizontal flight, hover and a throttle.
 
-**Version 0.2.0 — the SDK package (mod API 0.2).** One flat `.hmod` carries the
-code and the content. The retired `.hnmod` container and its mixin plan are not
-part of this package; the history is in `notes.md` and the old tree is kept at
-`../_shared/evidence/ironjetpacks/retired-hnmod-0.1.0/`.
+**Version 0.2.13 - the flat SDK package (mod API 0.2).** One `.hmod` carries
+the code (`src/`) and the content (`assets/`, `data/`). The retired `.hnmod`
+container and its mixin plan are not part of this package; the history is in
+`notes.md`.
 
 **LOCAL-ONLY** until the maintainer approves publishing (ARCHITECTURE.md §8).
+
+## Features
+
+- **Flight:** vertical thrust with the tier's `speedVert`/`accelVert`, water
+  cap, throttle and sprint multipliers, hover (ascend/descend/slow), and
+  horizontal WASD flight at `speedSide`/`sprintSpeed` with the crouch half.
+  Thrusting ticks zero the fall distance. The tank drains per thrust tick
+  (`usage`, × `sprintFuel` while sprinting) and the emptying tick does not
+  thrust.
+- **Tank and engine:** an item-backed FE tank in the stack's own
+  `minecraft:custom_data` (`horizon_energy`) exposed as an item energy
+  capability; `ironjetpacks:engine`, `hover`, `throttle` and `jetpack_id`
+  components; creative players and the creative tier burn nothing.
+- **Readouts:** the item bar under the drawn stack, and the HUD overlay - the
+  energy bar plus fuel/throttle/engine/hover lines, at six configurable
+  positions, with a slide animation and a per-stack HUD switch.
+- **Commands:** `/ironjetpacks fuel [amount]` (op), `engine [on|off]`,
+  `hover [on|off]`, `throttle [up|down]`, `tier [name]`, `hud [on|off]`,
+  `config`.
+- **Keybinds:** hover (`H`), throttle `,`/`.`, HUD (unbound by default).
+- **Content:** the jetpack, nine component items (strap, four coils, cell,
+  thruster, capacitor), the 57 upstream-shaped recipes (13 tiers ×
+  cell/thruster/capacitor, the wood self-craft, 12 upgrades, strap, four
+  coils) with their `c:` tags, the creative tab, models, textures, lang, the
+  worn equipment asset and the HUD texture.
 
 ## Layout
 
@@ -20,10 +44,12 @@ part of this package; the history is in `notes.md` and the old tree is kept at
 horizon-mod.toml           the only manifest: id, version, api 0.2, [native] pin
 Cargo.toml                 one crate; the only dependency is horizon-mod-api
 src/lib.rs                 the one #[mod_api::horizon_mod] impl Hooks
-src/runtime.rs             pure flight model, command parser, guest flags (29 tests)
-assets/ironjetpacks/       item definitions, models, textures, lang, equipment
-data/ironjetpacks/         item behaviour, recipes, creative tab
-tools/e2e.sh               fail-capable headless in-game check
+src/runtime.rs             pure rules: flight, tiers, commands, bar, HUD, config (78 tests)
+assets/ironjetpacks/       item definitions, models, textures, lang, equipment, HUD
+data/ironjetpacks/         item behaviour, recipes, tags, creative tab
+tools/e2e.sh               fail-capable in-game check (ctl-driven)
+tools/craft_check.py       the recipe-crafting phase driven by e2e.sh
+tools/e2e-guestflight.sh    the two-client guest harness
 ironjetpacks.hmod          the delivered package
 notes.md                   semantics, verification, deviations, gaps
 ```
@@ -41,10 +67,10 @@ rm -f Cargo.lock
 cargo horizon-mod build                # -> target/horizon-mod/ironjetpacks.hmod
 cp target/horizon-mod/ironjetpacks.hmod ./ironjetpacks.hmod
 cargo horizon-mod check ironjetpacks.hmod
-cargo horizon-mod fits ironjetpacks.hmod --build nightly
+cargo horizon-mod fits ironjetpacks.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
 ```
 
 `cargo horizon-mod` fetches the pinned SDK into `.horizon/sdk/` (gitignored,
-never packed). The game binary that runs the mod is built by the launcher:
-`horizon-launcher native-build ports/ironjetpacks --instance <instance>
---trust-native-code`, and `tools/e2e.sh` takes that binary as `GAME=`.
+never packed). The game binary that runs the mod is built by the launcher
+(`horizon-launcher native-build`), and `tools/e2e.sh` takes that binary as
+`GAME=`; the hosted pipeline in the author repo builds and runs both.
