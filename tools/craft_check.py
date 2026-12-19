@@ -19,9 +19,14 @@ per the brief:
      result may elide jetpack_id == the item default, which resolves to
      iron; absent therefore also passes for the jetpack item only);
   6. wrong-centre control: iron upgrade pattern with a wood jetpack in
-     the centre -> empty result.
+     the centre -> empty result;
+  7. upgrade carry-over (gap 6a): a wood jetpack carrying fuel, engine
+     on, hover on and throttle 0.6 as the centre of the wood->copper
+     upgrade -> the taken copper jetpack carries the same state with
+     the copper tier (fuel 12345, engine 1b, hover 1b, throttle 0.6).
 SELFTEST=1 inverts case 3's tier expectation (expects copper on the wood
-jetpack) so the run fails there with EXIT:1.
+jetpack) so the run fails there with EXIT:1, and case 7's fuel
+expectation (999) so that inversion names its observed value too.
 Every other tier (stone/gold/diamond/emerald/bronze/silver/steel/
 electrum/invar/platinum) is census-proven by recipe_census.py only; the
 six mod-metal tiers have empty c:ingots/* tags in a vanilla-only install
@@ -175,7 +180,16 @@ def setup(gives, keep=False):
     if not keep:
         run("command", "clear @s")
     for spec in gives:
-        if spec[0] == "stamped":
+        if spec[0] == "statejetpack":
+            # A jetpack carrying upgrade state (case 7): tier, fuel,
+            # engine on, hover on, throttle 0.6 as one SNBT give.
+            _, tier = spec
+            run("command",
+                f'give @s ironjetpacks:jetpack[ironjetpacks:jetpack_id="{tier}",'
+                f'ironjetpacks:engine=1b,ironjetpacks:hover=1b,'
+                f'ironjetpacks:throttle=0.6d,'
+                f'minecraft:custom_data={{horizon_energy:12345}}] 1')
+        elif spec[0] == "stamped":
             _, item, tier, n = spec
             run("command", f'give @s {item}[ironjetpacks:jetpack_id="{tier}"] {n}')
         else:
@@ -333,11 +347,16 @@ craft("wood_capacitor",
 want = "ironjetpacks:copper" if SELFTEST else WOOD
 if SELFTEST:
     print("SELFTEST=1: inverting the wood jetpack tier expectation to copper")
-craft("wood_jetpack",
+wood_seen = craft("wood_jetpack",
       ["MCM", "MSM", "T T"],
       {"M": ("minecraft:oak_planks", None), "C": ("ironjetpacks:capacitor", WOOD),
        "S": ("ironjetpacks:strap", None), "T": ("ironjetpacks:thruster", WOOD)},
       "ironjetpacks:jetpack", want)
+if SELFTEST:
+    # The hosted inverted-leg gate greps for this marker: the inverted
+    # expectation was exercised; the run's exit code says whether it failed
+    # as required (non-zero, accepted) or passed (an error in the gate).
+    print(f"wood_jetpack: inverted expectation exercised (taken {wood_seen}, want {want}) (selftest, must fail)")
 
 # --- case 4: copper chain + wood->copper upgrade ---------------------------
 COPPER = "ironjetpacks:copper"
@@ -400,6 +419,38 @@ craft("iron_upgrade_wrong_centre",
       "ironjetpacks:jetpack", IRON, expect_empty=True)
 print("wrong-centre control: empty result as expected")
 
+# --- case 7: upgrade carry-over (gap 6a) -----------------------------------
+setup([("minecraft:copper_ingot", 4), ("stamped", "ironjetpacks:capacitor", COPPER, 1),
+       ("stamped", "ironjetpacks:thruster", COPPER, 2), ("statejetpack", WOOD)])
+craft("copper_upgrade_carry",
+      ["MCM", "MJM", "T T"],
+      {"M": ("minecraft:copper_ingot", None), "C": ("ironjetpacks:capacitor", COPPER),
+       "J": ("ironjetpacks:jetpack", WOOD), "T": ("ironjetpacks:thruster", COPPER)},
+      "ironjetpacks:jetpack", COPPER)
+wait(10)
+carry_slot = find_slot("ironjetpacks:jetpack", COPPER)
+taken = [s for s in slots() if s["slot"] == carry_slot][0]
+print("copper_upgrade_carry taken stack:", json.dumps(taken))
+text = json.dumps(taken)
+m = re.search(r'horizon_energy\D{0,4}(\d+)', text)
+fuel_seen = int(m.group(1)) if m else None
+want_fuel = 999 if SELFTEST else 12345
+if fuel_seen != want_fuel:
+    fail("copper_upgrade_carry_state",
+         f"horizon_energy {fuel_seen} != {want_fuel} on the taken copper jetpack"
+         + (" (selftest, must fail)" if SELFTEST else ""))
+m = re.search(r'engine\D{0,4}([01])b', text)
+if not m or m.group(1) != "1":
+    fail("copper_upgrade_carry_state", f"engine component not 1b on the taken stack: {text}")
+m = re.search(r'hover\D{0,4}([01])b', text)
+if not m or m.group(1) != "1":
+    fail("copper_upgrade_carry_state", f"hover component not 1b on the taken stack: {text}")
+m = re.search(r'throttle\D{0,6}([0-9]*\.?[0-9]+)', text)
+if not m or abs(float(m.group(1)) - 0.6) > 0.01:
+    fail("copper_upgrade_carry_state", f"throttle not ~0.6 on the taken stack: {text}")
+print(f"copper_upgrade_carry: taken stack carries horizon_energy {fuel_seen}, "
+      "engine 1b, hover 1b, throttle ~0.6 at tier copper")
+
 try:
     run("close")
 except SystemExit:
@@ -411,4 +462,5 @@ if FAILURES:
         print(" ", f)
     sys.exit(1)
 print("CRAFT OK: basic_coil, wood chain + self jetpack, copper upgrade, iron upgrade; "
-      "wrong-tier cell and wrong centre crafted nothing; ingredients consumed per craft")
+      "wrong-tier cell and wrong centre crafted nothing; ingredients consumed per craft; "
+      "upgrade carry-over landed fuel/engine/hover/throttle on the copper jetpack")

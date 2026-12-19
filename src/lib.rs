@@ -13,16 +13,21 @@ use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
     self, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandInvocation,
-    CommandSource, Component, ComponentTypesEvent, Compound, DataLoadContext, EnergyHandler,
+    CommandSource, Component, ComponentTypesEvent, Compound, Config as ModConfig, ConfigFile,
+    ConfigKind, ConfigLoadingEvent, ConfigReloadingEvent, DataLoadContext, EnergyHandler,
     EquipmentSlot, Flow, GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, InputKeyEvent,
-    ItemBarEvent, ItemPart, ItemPlace, ItemStack, KeyAction, KeyRegistration,
-    ModifyDefaultComponentsEvent, PlayerInputEvent, PlayerRef, PlayerTickPostEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost, Tag,
-    Text, Transaction,
+    ItemBarEvent, ItemCraftedEvent, ItemPart, ItemPlace, ItemStack, KeyAction, KeyRegistration,
+    ModifyDefaultComponentsEvent, ParticleKey, ParticleOptions, PlayerInputEvent, PlayerRef,
+    PlayerTickPostEvent, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
+    RegistrationContext, RenderGuiPostEvent, RunModCommandEvent, ServerHost, SoundPlay, SoundRef,
+    SoundSource, SoundState, Tag, Text, Transaction,
 };
 use runtime::{
-    Action, Flags, IRON, Input, State, Tier, clamp_fuel, input_from_flags, item_bar, key_presses,
-    parse, resolve_tier, set_hover, step, throttle_down, throttle_up, tier_by_id, toggle_hover,
+    Action, CONFIG_FILE, ClientConfig, Flags, HUD_TEXT_LINE_STEPS, HudSide, IRON, Input, State,
+    Tier, clamp_fuel, engine_sound_wanted, exhaust_count, format_client_config, hud_animation_step,
+    hud_bar_height, hud_fuel_text, hud_layout, hud_toggle, input_from_flags, item_bar, key_presses,
+    nozzle_offsets, parse, parse_client_config, resolve_tier, set_hover, step, throttle_down,
+    throttle_up, tier_by_id, toggle_hover, upgrade_target,
 };
 
 /// The single 26.1 jetpack item; its tier is the `ironjetpacks:jetpack_id`
@@ -44,9 +49,27 @@ const THROTTLE_UP_KEY: &str = "increment_throttle";
 const THROTTLE_UP_DEFAULT: &str = "key.keyboard.period";
 const THROTTLE_DOWN_KEY: &str = "decrement_throttle";
 const THROTTLE_DOWN_DEFAULT: &str = "key.keyboard.comma";
+/// The HUD switch (upstream `JETPACK_HUD`, default on), its keybind id
+/// (upstream `keyHUD`, unbound by default) and the carried HUD texture.
+const HUD: &str = "ironjetpacks:jetpack_hud";
+const HUD_KEY: &str = "hud";
+const HUD_KEY_DEFAULT: &str = "key.keyboard.unknown";
+const HUD_SPRITE: &str = "ironjetpacks:gui/hud";
 /// Where the item's energy lives, as the retired bundle's item-energy buffer kept it.
 const CUSTOM_DATA: &str = "minecraft:custom_data";
 const ENERGY_KEY: &str = "horizon_energy";
+/// The engine loop sound event (`ModSounds.java`: `ironjetpacks:jetpack`,
+/// carried in `assets/ironjetpacks/sounds.json` + `jetpack.ogg`).
+const SOUND_ID: &str = "ironjetpacks:jetpack";
+
+/// Load-time keys a hook cannot resolve itself (registration-time acts,
+/// as fluxnetworks' creation keys): the jetpack item and the two vanilla
+/// exhaust particle types the thrust tick sends.
+struct Keys {
+    smoke: ParticleKey,
+}
+
+static KEYS: std::sync::OnceLock<Keys> = std::sync::OnceLock::new();
 
 #[derive(Default)]
 struct Mod;
@@ -62,12 +85,71 @@ struct Store {
     left_held: BTreeMap<u128, bool>,
     right_held: BTreeMap<u128, bool>,
     guest_input: BTreeMap<u128, Flags>,
+    /// The local player's looping engine sound while it plays
+    /// (`JetpackSound.java`'s per-player instance, client-side only).
+    engine_sound: Option<SoundRef>,
+    /// Previous client-tick feet Y for the airborne delta (client-side
+    /// `on_ground` reads measured always-false at this pin).
+    prev_y: Option<f64>,
+    /// Consecutive ticks in the bounded-fall (hover-slow) band.
+    hover_sustain: u32,
+    /// Upgrade carries whose taken stack has not reached the inventory
+    /// yet (gap 6a), keyed by crafting player UUID.
+    pending_upgrades: BTreeMap<u128, Vec<PendingUpgrade>>,
+    /// The client toggles as last loaded from
+    /// `config/ironjetpacks-client.toml` (upstream defaults until then).
+    client_config: ClientConfig,
+    /// The HUD's last good view of each player's jetpack, keyed by player
+    /// UUID: the pin's client equipment read is unreliable (0.2.8
+    /// measurement), so the server tick publishes the authoritative values
+    /// and the HUD draws the local player's snapshot.
+    hud: BTreeMap<u128, HudView>,
+    /// The HUD slide animation progress (0 shown .. 1 hidden).
+    hud_anim: f64,
 }
+
+/// One snapshot of the worn jetpack as the HUD reads it.
+#[derive(Clone, Copy, Debug, Default)]
+struct HudView {
+    energy: u32,
+    capacity: u32,
+    engine: bool,
+    hover: bool,
+    throttle: f64,
+    hud: bool,
+}
+
+/// One in-flight upgrade carry: the centre jetpack's stack with its tier
+/// component overridden to the target, waiting to be written over the
+/// fresh taken stack in its owner's inventory.
+#[derive(Clone)]
+struct PendingUpgrade {
+    prepared: ItemStack,
+    ticks_left: u32,
+}
+
+/// How long a carry may wait for the taken stack to reach the inventory
+/// (30 s at 20 TPS): a player who keeps the result on the cursor past
+/// this loses the carry, exactly as the plain recipe lost the state
+/// before — never a partial or misdirected write (utilityvest's bound).
+const UPGRADE_PENDING_TICKS: u32 = 600;
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
 fn store() -> MutexGuard<'static, Option<Store>> {
     STORE.lock().expect("ironjetpacks store lock poisoned")
+}
+
+/// `ModConfigEvent.Loading`/`Reloading` for this mod's client file:
+/// keep the toggles the game just read (upstream's defaults until the
+/// first load).
+fn read_client_config(file: &ConfigFile) {
+    if file.mod_id != "ironjetpacks" || file.file != CONFIG_FILE {
+        return;
+    }
+    let parsed = parse_client_config(&file.text);
+    let mut guard = store();
+    guard.get_or_insert_with(Store::default).client_config = parsed;
 }
 
 /// `minecraft:custom_data`, read and written as the compound it is.
@@ -168,6 +250,29 @@ impl Component for Hover {
     }
 }
 
+/// The HUD switch, kept as a byte like the engine (`1b` on, `0b` off);
+/// upstream reads it with a default of true (`JetpackUtils.java:106-107`).
+struct JetpackHud;
+
+impl Component for JetpackHud {
+    type Value = bool;
+
+    fn id(&self) -> &str {
+        HUD
+    }
+
+    fn decode(&self, value: &Tag) -> Option<bool> {
+        match value {
+            Tag::Byte(on) => Some(*on != 0),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: bool) -> Tag {
+        Tag::Byte(i8::from(value))
+    }
+}
+
 /// The throttle, kept as a double (upstream `JETPACK_THROTTLE`); a float
 /// tag reads the same way.
 struct Throttle;
@@ -233,6 +338,11 @@ fn hover_on(stack: &ItemStack) -> bool {
     stack.get(&Hover).unwrap_or(false)
 }
 
+/// The HUD switch; upstream's default is on (`JetpackUtils.java:106-107`).
+fn hud_on(stack: &ItemStack) -> bool {
+    stack.get(&JetpackHud).unwrap_or(true)
+}
+
 /// The stack's throttle; upstream's default is 1.0.
 fn throttle_of(stack: &ItemStack) -> f64 {
     stack
@@ -242,7 +352,7 @@ fn throttle_of(stack: &ItemStack) -> f64 {
 }
 
 /// Whether the stack is this port's jetpack item.
-fn is_jetpack(host: &dyn ServerHost, stack: &ItemStack) -> bool {
+fn is_jetpack(host: &dyn mod_api::Host, stack: &ItemStack) -> bool {
     Identifier::parse_namespaced(ITEM).and_then(|id| host.item_key(&id)) == Some(stack.item())
 }
 
@@ -254,8 +364,172 @@ fn with_hover(stack: &mut ItemStack, on: bool) {
     let _ = stack.set(&Hover, on);
 }
 
+fn with_hud(stack: &mut ItemStack, on: bool) {
+    let _ = stack.set(&JetpackHud, on);
+}
+
+/// One HUD snapshot from a worn jetpack stack: the values the bar and the
+/// four text lines show.
+fn hud_view(stack: &ItemStack) -> HudView {
+    let capacity = tier_of(stack).map_or(0, |tier| tier.capacity);
+    HudView {
+        energy: energy(stack).min(capacity),
+        capacity,
+        engine: engine_on(stack),
+        hover: hover_on(stack),
+        throttle: throttle_of(stack),
+        hud: hud_on(stack),
+    }
+}
+
+/// Keeps the HUD's snapshot current from the authoritative server stack:
+/// the client's own equipment read is unreliable at this pin (0.2.8
+/// measured ~3% of worn ticks), while the server half sees the worn stack
+/// every tick, so the render hook draws the last snapshot.
+fn publish_hud(host: &mut dyn ServerHost, player: PlayerRef) {
+    let view = host
+        .living(player.entity())
+        .and_then(|living| living.equipment(host, EquipmentSlot::Chest))
+        .filter(|stack| is_jetpack(&*host, stack))
+        .map(|stack| hud_view(&stack));
+    let mut guard = store();
+    let store = guard.get_or_insert_with(Store::default);
+    match view {
+        Some(view) => {
+            store.hud.insert(player.uuid(), view);
+        }
+        None => {
+            store.hud.remove(&player.uuid());
+        }
+    }
+}
+
 fn with_throttle(stack: &mut ItemStack, throttle: f64) {
     let _ = stack.set(&Throttle, throttle);
+}
+
+/// Whether a jetpack stack carries any state an upgrade must preserve:
+/// fuel, engine, hover or an explicit throttle. A fresh crafted stack
+/// carries none of these, which is also the shape the carry writes onto.
+fn carries_state(stack: &ItemStack) -> bool {
+    energy(stack) > 0 || engine_on(stack) || hover_on(stack) || stack.get(&Throttle).is_some()
+}
+
+/// The slot of a fresh jetpack of tier `target` in `player`'s inventory:
+/// right item and tier, and no carried state yet. A stack already
+/// loaded with fuel/engine/hover/throttle never matches, so an applied
+/// carry cannot be applied twice; a pre-existing fresh target stack is
+/// indistinguishable from the taken one (utilityvest's accepted edge).
+fn fresh_target_slot(host: &dyn ServerHost, player: PlayerRef, target: Tier) -> Option<u32> {
+    player
+        .inventory_slots(host)?
+        .iter()
+        .find_map(|(slot, stack)| {
+            (is_jetpack(host, stack) && tier_of(stack) == Some(target) && !carries_state(stack))
+                .then_some(*slot)
+        })
+}
+
+/// Write `prepared` over the fresh target jetpack in `player`'s
+/// inventory. Returns whether the write landed.
+fn apply_prepared(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    prepared: &ItemStack,
+    target: Tier,
+) -> bool {
+    let Some(slot) = fresh_target_slot(host, player, target) else {
+        return false;
+    };
+    player
+        .set_inventory_slot(host, slot, Some(prepared.clone()))
+        .is_ok()
+}
+
+/// Land every pending carry of `player` whose taken stack has reached
+/// their inventory, expiring carries whose wait ran out. Runs at the
+/// player's server tick, before flight reads the worn stack.
+fn apply_pending(host: &mut dyn ServerHost, player: PlayerRef) {
+    let uuid = player.uuid();
+    // Snapshot under the lock, apply unlocked (host writes must not run
+    // under the store lock; `fly` locks it again this same tick).
+    let snapshot: Vec<PendingUpgrade> = {
+        let mut guard = store();
+        guard
+            .get_or_insert_with(Store::default)
+            .pending_upgrades
+            .get(&uuid)
+            .cloned()
+            .unwrap_or_default()
+    };
+    if snapshot.is_empty() {
+        return;
+    }
+    let mut remaining: Vec<PendingUpgrade> = Vec::new();
+    for mut carry in snapshot {
+        carry.ticks_left = carry.ticks_left.saturating_sub(1);
+        if let Some(target) = tier_of(&carry.prepared)
+            && apply_prepared(host, player, &carry.prepared, target)
+        {
+            continue;
+        }
+        if carry.ticks_left > 0 {
+            remaining.push(carry);
+        }
+    }
+    let mut guard = store();
+    let store = guard.get_or_insert_with(Store::default);
+    if remaining.is_empty() {
+        store.pending_upgrades.remove(&uuid);
+    } else {
+        store.pending_upgrades.insert(uuid, remaining);
+    }
+}
+
+/// Hear a crafting take and, when it is a tier upgrade whose centre
+/// jetpack carries state, land that state on the upgraded stack.
+/// Upstream's `JetpackUpgradeRecipe.assemble` copies the input
+/// jetpack's components onto the result, then overrides `jetpack_id`
+/// (`JetpackUpgradeRecipe.java:56-66`); the pin's shaped assemble
+/// returns only the recipe result, so the copy lands here, after the
+/// take, on the fresh stack (gap 6a). A centre with no carried state
+/// produces exactly the fresh result upstream describes, so nothing
+/// is written then.
+fn on_item_crafted(host: &mut dyn ServerHost, event: &ItemCraftedEvent<'_>) {
+    // The upgrade pattern is 3×3 with the jetpack in the centre cell.
+    let Some(centre) = event.inputs.get(4).and_then(|cell| cell.as_ref()) else {
+        return;
+    };
+    if !is_jetpack(host, centre) || !carries_state(centre) {
+        return;
+    }
+    let Some(target) = upgrade_target(event.recipe, centre.get(&JetpackTier).as_deref()) else {
+        return;
+    };
+    if !is_jetpack(host, event.stack) || tier_of(event.stack) != Some(target) {
+        return;
+    }
+    let mut prepared = centre.clone();
+    with_tier(&mut prepared, target);
+    let Some(player) = host.player(event.player) else {
+        return;
+    };
+    // A shift-click put the taken stack straight into the inventory; a
+    // normal click leaves it on the cursor, where the pending queue
+    // finds it once the player sets it down.
+    if apply_prepared(host, player, &prepared, target) {
+        return;
+    }
+    let mut guard = store();
+    guard
+        .get_or_insert_with(Store::default)
+        .pending_upgrades
+        .entry(event.player)
+        .or_default()
+        .push(PendingUpgrade {
+            prepared,
+            ticks_left: UPGRADE_PENDING_TICKS,
+        });
 }
 
 /// `ITEM_ENERGY` for the jetpack: the iron tier's tank, read and written in the
@@ -398,7 +672,8 @@ fn fly(host: &mut dyn ServerHost, player: PlayerRef) {
         throttle: throttle_of(&stack),
         fuel: energy(&stack),
     };
-    let stepped = step(&tier, before, input_for(&*host, player), velocity[1]);
+    let input = input_for(&*host, player);
+    let stepped = step(&tier, before, input, velocity[1]);
     if stepped.spent > 0 {
         let mut one = stack;
         with_energy(&mut one, stepped.fuel);
@@ -459,6 +734,21 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
             return;
         }
     };
+    if action == Action::ConfigQuery {
+        let cfg = {
+            let mut guard = store();
+            guard.get_or_insert_with(Store::default).client_config
+        };
+        feedback(
+            host,
+            format!(
+                "Iron Jetpacks: sounds {}, particles {}",
+                if cfg.jetpack_sounds { "on" } else { "off" },
+                if cfg.jetpack_particles { "on" } else { "off" },
+            ),
+        );
+        return;
+    }
     let Some((living, stack)) = worn(host, player) else {
         feedback(
             host,
@@ -467,10 +757,12 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
         return;
     };
     match action {
+        // Answered before the worn check above (no jetpack needed).
+        Action::ConfigQuery => {}
         Action::Unknown => {}
         Action::Bad => feedback(
             host,
-            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off] | /ironjetpacks hover [on|off] | /ironjetpacks throttle [up|down] | /ironjetpacks tier [name]"
+            "Usage: /ironjetpacks fuel [amount] | /ironjetpacks engine [on|off] | /ironjetpacks hover [on|off] | /ironjetpacks throttle [up|down] | /ironjetpacks tier [name] | /ironjetpacks hud [on|off] | /ironjetpacks config"
                 .to_owned(),
         ),
         Action::Query => match tier_of(&stack) {
@@ -575,6 +867,20 @@ fn perform(host: &mut dyn ServerHost, source: &CommandSource, action: Action) {
             host,
             format!("Iron Jetpacks: throttle {:.1}", throttle_of(&stack)),
         ),
+        Action::ToggleHud | Action::SetHud(_) => {
+            let requested = match action {
+                Action::SetHud(on) => Some(on),
+                _ => None,
+            };
+            let on = hud_toggle(hud_on(&stack), requested);
+            let mut one = stack;
+            with_hud(&mut one, on);
+            let _ = living.set_equipment(host, EquipmentSlot::Chest, Some(one));
+            feedback(
+                host,
+                format!("Iron Jetpacks: hud {}", if on { "on" } else { "off" }),
+            );
+        }
         Action::ThrottleUp | Action::ThrottleDown => {
             let stepped = match action {
                 Action::ThrottleUp => throttle_up(throttle_of(&stack)),
@@ -609,6 +915,9 @@ impl ItemPart for JetpackBar {
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let jetpack = r.item_key(ITEM);
+        let _ = KEYS.set(Keys {
+            smoke: r.particle_key("minecraft:smoke"),
+        });
         r.item_part(jetpack, JetpackBar);
         // Upstream's keybinds (`KeybindHandler`): hover toggle and the two
         // throttle steps. A press sends the matching command as the player's
@@ -625,6 +934,11 @@ impl Hooks for Mod {
             KeyRegistration::new(THROTTLE_DOWN_KEY, THROTTLE_DOWN_DEFAULT)
                 .label("keybind.ironjetpacks.decrement_throttle"),
         );
+        // Upstream's `keyHUD` is unbound by default (`KeybindHandler`:
+        // `InputConstants.UNKNOWN`), so the default is the unknown key.
+        r.register_key_mapping(
+            KeyRegistration::new(HUD_KEY, HUD_KEY_DEFAULT).label("keybind.ironjetpacks.hud"),
+        );
         r.item_capability(
             &ITEM_ENERGY,
             ITEM,
@@ -636,11 +950,32 @@ impl Hooks for Mod {
         );
     }
 
+    /// The client toggles live in `config/ironjetpacks-client.toml`
+    /// (upstream's CLIENT spec, `ModConfigs.java:21-59`): the game
+    /// writes the defaults when the file is missing and hands the text
+    /// back at `config_loading`.
+    fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
+        event.configs.push(ModConfig::new(
+            "ironjetpacks",
+            ConfigKind::Client,
+            &format_client_config(&ClientConfig::default()),
+        ));
+    }
+
+    fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
+        read_client_config(event.config);
+    }
+
+    fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
+        read_client_config(event.config);
+    }
+
     fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
         event.types.push(ENGINE.to_owned());
         event.types.push(HOVER.to_owned());
         event.types.push(THROTTLE.to_owned());
         event.types.push(JETPACK_ID.to_owned());
+        event.types.push(HUD.to_owned());
     }
 
     /// A fresh jetpack stack carries the iron tier id by default, as
@@ -679,12 +1014,175 @@ impl Hooks for Mod {
         let right = held("key.right");
         let mut guard = store();
         let store = guard.get_or_insert_with(Store::default);
+        let cfg = store.client_config;
         store.jump_held.insert(player.uuid(), jump);
         store.sneak_held.insert(player.uuid(), sneak);
         store.forward_held.insert(player.uuid(), forward);
         store.back_held.insert(player.uuid(), back);
         store.left_held.insert(player.uuid(), left);
         store.right_held.insert(player.uuid(), right);
+        // Engine loop (`JetpackClientHandler.java:47-48`,
+        // `JetpackSound.java:44-49`): start on the flying edge, follow
+        // the player 10 blocks below each tick, stop when flight stops.
+        // Client-side worn-stack reads measured unreliable at this pin
+        // (gate log: equipment ~3% of worn ticks, inventory scan never
+        // matched, `on_ground` always false), so the flying inputs are
+        // derived from observed motion and fed to the same pure rule:
+        // the server thrusts only when every upstream gate holds, so
+        // rising while jump is held, or a sustained bounded fall
+        // (hover-slow band, 10 ticks), is observable `isFlying`.
+        let spectator = player.game_mode(host) == Some(GameMode::Spectator);
+        let pos = player.entity().position(host).unwrap_or([0.0, 0.0, 0.0]);
+        let rising = store.prev_y.is_some_and(|prev| pos[1] > prev);
+        let airborne = store.prev_y.is_some_and(|prev| pos[1] != prev);
+        store.prev_y = Some(pos[1]);
+        let vy = player.entity().velocity(host).map(|v| v[1]).unwrap_or(0.0);
+        if airborne && vy < 0.0 && vy > -0.45 {
+            store.hover_sustain = store.hover_sustain.saturating_add(1);
+        } else {
+            store.hover_sustain = 0;
+        }
+        let hovering = store.hover_sustain >= 10;
+        let holding_up = jump && rising;
+        // Upstream gates the loop on `ENABLE_JETPACK_SOUNDS`
+        // (`JetpackClientHandler.java:47-48`); the exhaust below rides
+        // the same flying edge, gated by `jetpackParticles` instead.
+        let flying =
+            engine_sound_wanted(spectator, true, true, true, hovering, airborne, holding_up);
+        let wanted = cfg.jetpack_sounds && flying;
+        let follow = [pos[0], pos[1] - 10.0, pos[2]];
+        if wanted {
+            let playing = store
+                .engine_sound
+                .is_some_and(|sound| sound.state(&*host) != Some(SoundState::Stopped));
+            if playing {
+                if let Some(sound) = store.engine_sound {
+                    sound.set_position(host, follow);
+                }
+            } else {
+                let play = SoundPlay::at(SOUND_ID, SoundSource::Players, follow).looping(0);
+                store.engine_sound = host.play_local_sound(&play, 0);
+            }
+        } else if let Some(sound) = store.engine_sound.take() {
+            sound.stop(host);
+        }
+        // Exhaust (`JetpackClientHandler.java:39-44`): one flame and one
+        // smoke at each nozzle per flying tick, client-local like
+        // upstream. Flame rides the pin's dedicated local flame spawn;
+        // smoke rides the generic_add with upstream's −0.2 downward
+        // velocity (no per-particle random jitter — stated subset).
+        // The server-side send route measured as not delivering to the
+        // integrated client at this pin (cumulative counts stayed 0
+        // across runs 49555706787/49559685472 while thrusting).
+        if let Some(keys) = KEYS.get() {
+            let yaw = player
+                .entity()
+                .rotation(host)
+                .map_or(0.0, |[yaw, _pitch]| f64::from(yaw));
+            let crouching = player.entity().is_crouching(host).unwrap_or(false);
+            for _ in 0..exhaust_count(flying && cfg.jetpack_particles) {
+                for offset in nozzle_offsets(yaw, crouching) {
+                    let at = [
+                        pos[0] + offset[0],
+                        pos[1] + 1.5 + offset[1],
+                        pos[2] + offset[2],
+                    ];
+                    host.flame_particle(at, false);
+                    host.add_particle(&ParticleOptions::simple(keys.smoke), at, [0.0, -0.2, 0.0]);
+                }
+            }
+        }
+    }
+
+    /// The jetpack HUD (`HudHandler.java`): the worn jetpack's energy bar and
+    /// its fuel/throttle/engine/hover lines at the `[HUD]` config position,
+    /// slid by the animation. Values come from the shared snapshot - the
+    /// server tick publishes the authoritative stack, the client read is
+    /// refreshed here when this pin returns it.
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        let cfg = {
+            let mut guard = store();
+            guard.get_or_insert_with(Store::default).client_config
+        };
+        if !cfg.hud_enabled {
+            return;
+        }
+        // The client's own copy of the worn stack, when this pin lets us
+        // read it (0.2.8 measured ~3% of worn ticks, so usually it does not).
+        let direct = host.local_player().and_then(|player| {
+            let living = host.living(player.entity())?;
+            let stack = living.equipment(host, EquipmentSlot::Chest)?;
+            is_jetpack(&*host, &stack).then(|| (player.uuid(), hud_view(&stack)))
+        });
+        let (view, progress) = {
+            let mut guard = store();
+            let store = guard.get_or_insert_with(Store::default);
+            if let Some((uuid, view)) = direct {
+                store.hud.insert(uuid, view);
+            }
+            let local = host.local_player().map(|player| player.uuid());
+            let view = local.and_then(|uuid| store.hud.get(&uuid).copied());
+            let shown = view.is_some_and(|view| view.hud);
+            store.hud_anim = hud_animation_step(store.hud_anim, !shown, cfg.hud_animation_speed);
+            (view, store.hud_anim)
+        };
+        let size = event.draw.size();
+        let Some(view) = view else {
+            return;
+        };
+        // Progress 1 is fully hidden (upstream returns before drawing).
+        if !view.hud || progress >= 1.0 {
+            return;
+        }
+        let Some(place) = hud_layout(
+            size[0] as i32,
+            size[1] as i32,
+            cfg.hud_position,
+            cfg.hud_offset_x,
+            cfg.hud_offset_y,
+            progress,
+        ) else {
+            return;
+        };
+        // The bar's frame from the carried texture. Upstream's blit names a
+        // 256x256 texture over the real 128x128 file, so only half the art
+        // was ever sampled; the port samples the actual art (left half is
+        // the frame, right half the fill strip). Recorded as a fix.
+        let _ = event
+            .draw
+            .sprite(HUD_SPRITE, [0.0, 0.0, 14.0, 78.0], place.bar, None);
+        let height = hud_bar_height(view.energy, view.capacity);
+        if height > 0.0 {
+            let colour = item_bar(Some(view.energy), view.capacity)
+                .map_or(0xFFFF_0000, |(_, rgb)| 0xFF00_0000 | rgb);
+            event.draw.fill(
+                [
+                    place.bar[0],
+                    place.bar[1] + place.bar[3] - height,
+                    place.bar[2],
+                    height,
+                ],
+                colour,
+            );
+        }
+        let lines = [
+            hud_fuel_text(view.energy),
+            format!("T: {}%", (view.throttle * 100.0) as i32),
+            format!("E: {}", if view.engine { "ON" } else { "OFF" }),
+            format!("H: {}", if view.hover { "ON" } else { "OFF" }),
+        ];
+        let mut y = place.text_y;
+        for (index, line) in lines.iter().enumerate() {
+            let x = if place.side == HudSide::Left {
+                place.text_x
+            } else {
+                place.text_x - event.draw.text_width(line)
+            };
+            event.draw.text(line, [x, y], 0xFF40_4040, false);
+            if let Some(step) = HUD_TEXT_LINE_STEPS.get(index) {
+                y += step;
+            }
+        }
     }
 
     /// A press of a registered keybind sends its command as the player's own
@@ -704,6 +1202,8 @@ impl Hooks for Mod {
             let _ = host.send_chat("/ironjetpacks throttle up");
         } else if key_presses(bound(THROTTLE_DOWN_KEY).as_deref(), event.key, layout, true) {
             let _ = host.send_chat("/ironjetpacks throttle down");
+        } else if key_presses(bound(HUD_KEY).as_deref(), event.key, layout, true) {
+            let _ = host.send_chat("/ironjetpacks hud");
         }
     }
 
@@ -716,8 +1216,17 @@ impl Hooks for Mod {
             .insert(event.player, flags);
     }
 
+    /// A crafting take: when it upgrades a jetpack whose centre stack
+    /// carried fuel/engine/hover/throttle, land that state on the
+    /// upgraded stack (see `on_item_crafted`).
+    fn item_crafted(&self, host: &mut dyn ServerHost, event: &mut ItemCraftedEvent<'_>) {
+        on_item_crafted(host, event);
+    }
+
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
         if let HostSide::Server(host) = host {
+            publish_hud(host, event.player);
+            apply_pending(host, event.player);
             fly(host, event.player);
         }
     }
@@ -728,9 +1237,17 @@ impl Hooks for Mod {
             .commands
             .push(Command::op("ironjetpacks fuel <amount:integer>", 2));
         event.commands.push(Command::new("ironjetpacks engine"));
+        // Literal on/off forms like hover's: the game's boolean parser takes
+        // only true/false, so `engine on` was refused by the tree before the
+        // mod saw it (measured in game, run 50448077643). The boolean
+        // argument stays for compatibility under its own name: same-named
+        // children merge in the session's command tree, so it cannot be
+        // called `on` beside the literal.
+        event.commands.push(Command::new("ironjetpacks engine on"));
+        event.commands.push(Command::new("ironjetpacks engine off"));
         event
             .commands
-            .push(Command::new("ironjetpacks engine <on:boolean>"));
+            .push(Command::new("ironjetpacks engine <value:boolean>"));
         event.commands.push(Command::new("ironjetpacks hover"));
         // Literal on/off subcommands, not a boolean argument: the game's
         // boolean parser takes true/false, so `hover off` was refused by
@@ -748,6 +1265,12 @@ impl Hooks for Mod {
         event
             .commands
             .push(Command::op("ironjetpacks tier <name:word>", 2));
+        event.commands.push(Command::new("ironjetpacks hud"));
+        // Literal forms for the same reason as hover: the boolean parser
+        // takes true/false, so `hud off` would be refused by the tree.
+        event.commands.push(Command::new("ironjetpacks hud on"));
+        event.commands.push(Command::new("ironjetpacks hud off"));
+        event.commands.push(Command::new("ironjetpacks config"));
     }
 
     fn run_mod_command(
