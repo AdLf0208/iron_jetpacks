@@ -19,13 +19,31 @@ per the brief:
      result may elide jetpack_id == the item default, which resolves to
      iron; absent therefore also passes for the jetpack item only);
   6. wrong-centre control: iron upgrade pattern with a wood jetpack in
-     the centre -> empty result.
+     the centre -> empty result;
+  7. upgrade carry-over (gap 6a): a wood jetpack carrying fuel, engine
+     on, hover on and throttle 0.6 as the centre of the wood->copper
+     upgrade -> the taken copper jetpack carries the same state with
+     the copper tier (fuel 12345, engine 1b, hover 1b, throttle 0.6);
+  8. mod-metal chain (gap 6b, bronze): the harness supplier stand-in
+     (`tools/e2e-supplier`, loaded by e2e.sh with --dev-mod, never
+     shipped) supplies modern_industrialization:bronze_ingot in
+     #c:ingots/bronze, so the bronze cell/thruster/capacitor chain and
+     the copper->bronze upgrade craft -> stamped bronze, ingots
+     consumed per craft.
+  9-13. the remaining mod-metal chains (silver, steel, electrum, invar,
+     platinum), same shape: the supplier declares each
+     modern_industrialization:<metal>_ingot in #c:ingots/<metal>, the
+     tier's cell/thruster/capacitor chain crafts (advanced coil, elite
+     for platinum) and its upgrade from the previous tier crafts ->
+     stamped <metal>, ingot counts consumed per craft.
 SELFTEST=1 inverts case 3's tier expectation (expects copper on the wood
-jetpack) so the run fails there with EXIT:1.
-Every other tier (stone/gold/diamond/emerald/bronze/silver/steel/
-electrum/invar/platinum) is census-proven by recipe_census.py only; the
-six mod-metal tiers have empty c:ingots/* tags in a vanilla-only install
-and cannot craft until another mod supplies the ingot.
+jetpack) so the run fails there with EXIT:1, and case 7's fuel
+expectation (999) so that inversion names its observed value too.
+Every other tier (stone/gold/diamond/emerald) is census-proven by
+recipe_census.py only; the six mod-metal tiers (bronze, silver, steel,
+electrum, invar, platinum) are crafted here through the supplier
+stand-in, which declares the Modern Industrialization ingot and its
+#c:ingots/<metal> membership for each of them.
 """
 import json
 import re
@@ -175,7 +193,16 @@ def setup(gives, keep=False):
     if not keep:
         run("command", "clear @s")
     for spec in gives:
-        if spec[0] == "stamped":
+        if spec[0] == "statejetpack":
+            # A jetpack carrying upgrade state (case 7): tier, fuel,
+            # engine on, hover on, throttle 0.6 as one SNBT give.
+            _, tier = spec
+            run("command",
+                f'give @s ironjetpacks:jetpack[ironjetpacks:jetpack_id="{tier}",'
+                f'ironjetpacks:engine=1b,ironjetpacks:hover=1b,'
+                f'ironjetpacks:throttle=0.6d,'
+                f'minecraft:custom_data={{horizon_energy:12345}}] 1')
+        elif spec[0] == "stamped":
             _, item, tier, n = spec
             run("command", f'give @s {item}[ironjetpacks:jetpack_id="{tier}"] {n}')
         else:
@@ -333,11 +360,16 @@ craft("wood_capacitor",
 want = "ironjetpacks:copper" if SELFTEST else WOOD
 if SELFTEST:
     print("SELFTEST=1: inverting the wood jetpack tier expectation to copper")
-craft("wood_jetpack",
+wood_seen = craft("wood_jetpack",
       ["MCM", "MSM", "T T"],
       {"M": ("minecraft:oak_planks", None), "C": ("ironjetpacks:capacitor", WOOD),
        "S": ("ironjetpacks:strap", None), "T": ("ironjetpacks:thruster", WOOD)},
       "ironjetpacks:jetpack", want)
+if SELFTEST:
+    # The hosted inverted-leg gate greps for this marker: the inverted
+    # expectation was exercised; the run's exit code says whether it failed
+    # as required (non-zero, accepted) or passed (an error in the gate).
+    print(f"wood_jetpack: inverted expectation exercised (taken {wood_seen}, want {want}) (selftest, must fail)")
 
 # --- case 4: copper chain + wood->copper upgrade ---------------------------
 COPPER = "ironjetpacks:copper"
@@ -400,6 +432,111 @@ craft("iron_upgrade_wrong_centre",
       "ironjetpacks:jetpack", IRON, expect_empty=True)
 print("wrong-centre control: empty result as expected")
 
+# --- case 7: upgrade carry-over (gap 6a) -----------------------------------
+setup([("minecraft:copper_ingot", 4), ("stamped", "ironjetpacks:capacitor", COPPER, 1),
+       ("stamped", "ironjetpacks:thruster", COPPER, 2), ("statejetpack", WOOD)])
+craft("copper_upgrade_carry",
+      ["MCM", "MJM", "T T"],
+      {"M": ("minecraft:copper_ingot", None), "C": ("ironjetpacks:capacitor", COPPER),
+       "J": ("ironjetpacks:jetpack", WOOD), "T": ("ironjetpacks:thruster", COPPER)},
+      "ironjetpacks:jetpack", COPPER)
+wait(10)
+carry_slot = find_slot("ironjetpacks:jetpack", COPPER)
+taken = [s for s in slots() if s["slot"] == carry_slot][0]
+print("copper_upgrade_carry taken stack:", json.dumps(taken))
+text = json.dumps(taken)
+m = re.search(r'horizon_energy\D{0,4}(\d+)', text)
+fuel_seen = int(m.group(1)) if m else None
+want_fuel = 999 if SELFTEST else 12345
+if fuel_seen != want_fuel:
+    fail("copper_upgrade_carry_state",
+         f"horizon_energy {fuel_seen} != {want_fuel} on the taken copper jetpack"
+         + (" (selftest, must fail)" if SELFTEST else ""))
+m = re.search(r'engine\D{0,4}([01])b', text)
+if not m or m.group(1) != "1":
+    fail("copper_upgrade_carry_state", f"engine component not 1b on the taken stack: {text}")
+m = re.search(r'hover\D{0,4}([01])b', text)
+if not m or m.group(1) != "1":
+    fail("copper_upgrade_carry_state", f"hover component not 1b on the taken stack: {text}")
+m = re.search(r'throttle\D{0,6}([0-9]*\.?[0-9]+)', text)
+if not m or abs(float(m.group(1)) - 0.6) > 0.01:
+    fail("copper_upgrade_carry_state", f"throttle not ~0.6 on the taken stack: {text}")
+print(f"copper_upgrade_carry: taken stack carries horizon_energy {fuel_seen}, "
+      "engine 1b, hover 1b, throttle ~0.6 at tier copper")
+
+# --- case 8: mod-metal supplier chain (gap 6b, bronze) ---------------------
+# The harness supplier stand-in supplies modern_industrialization:bronze_ingot
+# in #c:ingots/bronze (the MI port's own declaration), so the bronze tier's
+# tag-keyed recipes craft like the wood/copper/iron chains above.
+BRONZE = "ironjetpacks:bronze"
+setup([("ironjetpacks:advanced_coil", 16), ("modern_industrialization:bronze_ingot", 32),
+       ("minecraft:redstone", 16), ("minecraft:furnace", 2),
+       ("stamped", "ironjetpacks:jetpack", COPPER, 1)])
+for i in range(5):
+    craft(f"bronze_cell[{i}]",
+          [" R ", "MCM", " R "],
+          {"M": ("modern_industrialization:bronze_ingot", None),
+           "C": ("ironjetpacks:advanced_coil", None), "R": ("minecraft:redstone", None)},
+          "ironjetpacks:cell", BRONZE)
+for i in range(2):
+    craft(f"bronze_thruster[{i}]",
+          ["MCM", "CEC", "MFM"],
+          {"M": ("modern_industrialization:bronze_ingot", None),
+           "C": ("ironjetpacks:advanced_coil", None),
+           "E": ("ironjetpacks:cell", BRONZE), "F": ("minecraft:furnace", None)},
+          "ironjetpacks:thruster", BRONZE)
+craft("bronze_capacitor",
+      ["MEM", "MEM", "MEM"],
+      {"M": ("modern_industrialization:bronze_ingot", None), "E": ("ironjetpacks:cell", BRONZE)},
+      "ironjetpacks:capacitor", BRONZE)
+craft("bronze_jetpack_upgrade",
+      ["MCM", "MJM", "T T"],
+      {"M": ("modern_industrialization:bronze_ingot", None),
+       "C": ("ironjetpacks:capacitor", BRONZE),
+       "J": ("ironjetpacks:jetpack", COPPER), "T": ("ironjetpacks:thruster", BRONZE)},
+      "ironjetpacks:jetpack", BRONZE)
+
+# --- cases 9-13: the remaining mod-metal supplier chains -------------------
+# Same shape as the bronze case: the supplier stand-in supplies the MI ingot in
+# #c:ingots/<metal>, so the tier's cell/thruster/capacitor chain and its
+# upgrade from the previous tier craft. `craft` asserts the result slot's
+# parsed jetpack_id and the per-ingredient consumption on every craft.
+def mod_metal_chain(metal, tier_id, prev_tier, coil):
+    ingot = f"modern_industrialization:{metal}_ingot"
+    setup([(coil, 16), (ingot, 32), ("minecraft:redstone", 16),
+           ("minecraft:furnace", 2), ("stamped", "ironjetpacks:jetpack", prev_tier, 1)])
+    for i in range(5):
+        craft(f"{metal}_cell[{i}]",
+              [" R ", "MCM", " R "],
+              {"M": (ingot, None), "C": (coil, None), "R": ("minecraft:redstone", None)},
+              "ironjetpacks:cell", tier_id)
+    for i in range(2):
+        craft(f"{metal}_thruster[{i}]",
+              ["MCM", "CEC", "MFM"],
+              {"M": (ingot, None), "C": (coil, None),
+               "E": ("ironjetpacks:cell", tier_id), "F": ("minecraft:furnace", None)},
+              "ironjetpacks:thruster", tier_id)
+    craft(f"{metal}_capacitor",
+          ["MEM", "MEM", "MEM"],
+          {"M": (ingot, None), "E": ("ironjetpacks:cell", tier_id)},
+          "ironjetpacks:capacitor", tier_id)
+    craft(f"{metal}_jetpack_upgrade",
+          ["MCM", "MJM", "T T"],
+          {"M": (ingot, None), "C": ("ironjetpacks:capacitor", tier_id),
+           "J": ("ironjetpacks:jetpack", prev_tier), "T": ("ironjetpacks:thruster", tier_id)},
+          "ironjetpacks:jetpack", tier_id)
+
+mod_metal_chain("silver", "ironjetpacks:silver", COPPER, "ironjetpacks:advanced_coil")
+# The tier-2 predecessor for the tier-3 upgrades is silver, not iron: iron is
+# the jetpack item's default tier, so the pin elides its component and the
+# harness's tier_of cannot address it (craft() compensates for results only).
+# The pin's recipe predicate has item-default fallback, so a plain iron
+# jetpack would match in game; the harness just cannot name it.
+mod_metal_chain("steel", "ironjetpacks:steel", "ironjetpacks:silver", "ironjetpacks:advanced_coil")
+mod_metal_chain("electrum", "ironjetpacks:electrum", "ironjetpacks:silver", "ironjetpacks:advanced_coil")
+mod_metal_chain("invar", "ironjetpacks:invar", "ironjetpacks:silver", "ironjetpacks:advanced_coil")
+mod_metal_chain("platinum", "ironjetpacks:platinum", "ironjetpacks:gold", "ironjetpacks:elite_coil")
+
 try:
     run("close")
 except SystemExit:
@@ -410,5 +547,8 @@ if FAILURES:
     for f in FAILURES:
         print(" ", f)
     sys.exit(1)
-print("CRAFT OK: basic_coil, wood chain + self jetpack, copper upgrade, iron upgrade; "
-      "wrong-tier cell and wrong centre crafted nothing; ingredients consumed per craft")
+print("CRAFT OK: basic_coil, wood chain + self jetpack, copper upgrade, iron upgrade, "
+      "bronze chain + upgrade, silver/steel/electrum/invar/platinum chains + upgrades "
+      "(supplier stand-in); "
+      "wrong-tier cell and wrong centre crafted nothing; ingredients consumed per craft; "
+      "upgrade carry-over landed fuel/engine/hover/throttle on the copper jetpack")

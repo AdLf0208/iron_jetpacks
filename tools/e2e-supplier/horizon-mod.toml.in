@@ -1,0 +1,25 @@
+# Harness-only supplier stand-in for the Iron Jetpacks recipe e2e.
+#
+# The mod-metal tiers (`bronze`, `silver`, `steel`, ...) key their recipes on
+# `#c:ingots/<metal>`, which this port ships empty: the members come from
+# Modern Industrialization in a real pack. The hosted harness installs exactly
+# one native package (`native-build "$PWD"` on the port root), so the real MI
+# port cannot be co-installed; `tools/e2e.sh` loads this folder with
+# `--dev-mod` instead, and it declares the same item ids and tag memberships the
+# MI port ships for the six mod metals (bronze, silver, steel, electrum, invar,
+# platinum): `data/modern_industrialization/horizon/item/<metal>_ingot.json`
+# = `{"template": "minecraft:paper"}`,
+# `data/c/tags/item/ingots/<metal>.json` = the MI ingot.
+#
+# It is never shipped: `tools/` is not part of the delivered `.hmod`, and the
+# port's own package build ignores it. The proof it supports is about the
+# Iron Jetpacks recipes (tag resolution, tier stamping, ingredient
+# consumption), not about Modern Industrialization.
+id = "ironjetpacks_e2e_supplier"
+name = "Iron Jetpacks e2e supplier"
+version = "0.0.1"
+description = "Harness-only stand-in supplying the Modern Industrialization metal ingots for the Iron Jetpacks recipe e2e; never shipped."
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+namespaces = ["modern_industrialization"]

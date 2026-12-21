@@ -294,6 +294,57 @@ pub fn clamp_fuel(amount: u32, tier: &Tier) -> u32 {
     amount.min(tier.capacity)
 }
 
+/// The numeric tier of a craftable tier id, from the recipe generation
+/// table (`tools/gen_recipes.py` TIERS, upstream `ModJetpacks.java:10-24`
+/// numeric `tier` field): wood 0; stone/copper 1; iron/bronze/silver 2;
+/// gold/steel/electrum/invar 3; diamond/platinum 4; emerald 5. The
+/// creative tier is declared upstream but unnumbered there (its crafting
+/// material is null, so it has no recipes), and unknown ids have none.
+const NUMERIC_TIERS: [(&str, u32); 13] = [
+    ("ironjetpacks:wood", 0),
+    ("ironjetpacks:stone", 1),
+    ("ironjetpacks:copper", 1),
+    ("ironjetpacks:iron", 2),
+    ("ironjetpacks:bronze", 2),
+    ("ironjetpacks:silver", 2),
+    ("ironjetpacks:gold", 3),
+    ("ironjetpacks:steel", 3),
+    ("ironjetpacks:electrum", 3),
+    ("ironjetpacks:invar", 3),
+    ("ironjetpacks:diamond", 4),
+    ("ironjetpacks:platinum", 4),
+    ("ironjetpacks:emerald", 5),
+];
+
+#[must_use]
+pub fn numeric_tier(id: &str) -> Option<u32> {
+    NUMERIC_TIERS
+        .iter()
+        .find(|(tier_id, _)| *tier_id == id)
+        .map(|(_, numeric)| *numeric)
+}
+
+/// The target tier of an upgrade craft, when `recipe` is one of the twelve
+/// `<tier>_jetpack` upgrade recipes and the centre jetpack (its tier
+/// component value) is a predecessor: upstream's centre ingredient tests
+/// `jetpack.tier == this.tier` for numeric tier − 1
+/// (`JetpackTierIngredient`), and its assemble copies the input jetpack's
+/// components onto the result before overriding `jetpack_id`
+/// (`JetpackUpgradeRecipe.java:56-66`) — the carry-over the glue lands
+/// through `item_crafted`. A legacy centre with no component resolves to
+/// iron by [`resolve_tier`], as everywhere else in the port.
+#[must_use]
+pub fn upgrade_target(recipe: &str, centre_component: Option<&str>) -> Option<Tier> {
+    let name = recipe
+        .strip_prefix("ironjetpacks:")?
+        .strip_suffix("_jetpack")?;
+    let target = tier_by_id(&format!("ironjetpacks:{name}"))?;
+    let centre = resolve_tier(centre_component)?;
+    let target_num = numeric_tier(target.id)?;
+    let centre_num = numeric_tier(centre.id)?;
+    (target_num > 0 && centre_num + 1 == target_num).then_some(target)
+}
+
 /// What the player's input and body say this tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
@@ -466,6 +517,52 @@ fn horizontal_push(tier: &Tier, input: Input, throttle: f64) -> Option<[f64; 2]>
     Some([local_x * cos - local_z * sin, local_z * cos + local_x * sin])
 }
 
+/// Whether the engine loop should sound, upstream `JetpackUtils.isFlying`
+/// (`JetpackUtils.java:23-42`): a spectator never flies; the worn stack
+/// must be a jetpack with its engine on and fuel in the tank (creative
+/// players and creative tiers fly empty); then hover mode triggers on
+/// being airborne and plain flight on the ascend key.
+pub fn engine_sound_wanted(
+    spectator: bool,
+    equipped: bool,
+    engine_on: bool,
+    fuel_ok: bool,
+    hovering: bool,
+    airborne: bool,
+    holding_up: bool,
+) -> bool {
+    if spectator || !equipped || !engine_on || !fuel_ok {
+        return false;
+    }
+    if hovering { airborne } else { holding_up }
+}
+
+/// Exhaust nozzle offsets from the player origin, upstream
+/// `JetpackClientHandler.java:32-35`: (±0.18, −0.90, −0.30) rotated by
+/// body yaw the way the pin's `moveRelative` rotates (see
+/// [`horizontal_push`]); crouching drops the nozzles a further 0.10 and
+/// back 0.30. The caller adds the player's position plus (0, 1.5, 0).
+pub fn nozzle_offsets(yaw_deg: f64, crouching: bool) -> [[f64; 3]; 2] {
+    let (drop_y, back_z) = if crouching {
+        (1.00, 0.60)
+    } else {
+        (0.90, 0.30)
+    };
+    let yaw = yaw_deg.to_radians();
+    let (sin, cos) = yaw.sin_cos();
+    [-0.18, 0.18].map(|x| {
+        let z = -back_z;
+        [x * cos - z * sin, -drop_y, z * cos + x * sin]
+    })
+}
+
+/// Particles sent per nozzle per type on one tick: upstream spawns one
+/// flame and one smoke at each nozzle per client tick while flying
+/// (`JetpackClientHandler.java:39-44`); idle sends nothing.
+pub fn exhaust_count(thrusting: bool) -> i32 {
+    if thrusting { 1 } else { 0 }
+}
+
 /// `PlayerInput`'s flag bits (`horizon-protocol/src/packets/play.rs`), as
 /// `native_player_input` hands them to the server for a guest.
 pub const FLAG_FORWARD: i32 = 1;
@@ -607,6 +704,301 @@ pub fn key_presses(bound: Option<&str>, key: &str, layout_key: Option<&str>, pre
             .is_some_and(|bound| bound == key || layout_key.is_some_and(|layout| bound == layout))
 }
 
+// ---- the jetpack HUD (upstream `client/handler/HudHandler.java`) ----
+
+/// Which side of the HUD the text sits on (`HudHandler.getHudPos`'s
+/// `side`: 0 = bar on the left with the text to its right, 1 = mirrored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudSide {
+    /// Bar on the left, text to its right.
+    Left,
+    /// Bar on the right, text to its left.
+    Right,
+}
+
+/// One frame's GUI-space placement of the jetpack HUD
+/// (`HudHandler.getHudPos` plus the blit offsets, in GUI pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HudPlacement {
+    /// The energy bar's rectangle: x, y, width, height in GUI pixels.
+    pub bar: [f32; 4],
+    /// The text column: its left edge on [`HudSide::Left`], its right edge
+    /// on [`HudSide::Right`] (each line is measured and subtracted).
+    pub text_x: f32,
+    /// The top of the fuel line; throttle, engine and hover follow at
+    /// [`HUD_TEXT_LINE_STEPS`].
+    pub text_y: f32,
+    /// Which side the text is on.
+    pub side: HudSide,
+}
+
+/// The vertical gaps from the fuel line to the throttle, engine and hover
+/// lines (`HudHandler.java`: the anchor's -21, -6, +4 and +14).
+pub const HUD_TEXT_LINE_STEPS: [f32; 3] = [15.0, 10.0, 10.0];
+
+/// The upstream HUD's pose scale (`matrix.scale(0.33F, 0.33F)`).
+pub const HUD_SCALE: f32 = 0.33;
+
+/// The energy bar's drawn height: 156 texels at [`HUD_SCALE`].
+pub const HUD_BAR_HEIGHT: f32 = 156.0 * HUD_SCALE;
+
+/// The slide distance in GUI pixels: upstream's `getOffset` slides 70 units
+/// before the 0.33 pose and the pose scales them back, so the bar moves
+/// exactly 70 screen pixels.
+pub const HUD_SLIDE: f32 = 70.0;
+
+/// Where the HUD draws for one frame: upstream's six position presets,
+/// the offsets and the slide progress. `gui_w`/`gui_h` are the GUI-scaled
+/// window size (`DrawContext::size`), `progress` is the slide animation
+/// (0 shown, 1 hidden; `HudHandler.java:92-113`). None for an unknown
+/// preset, and the caller draws nothing once progress reaches 1.
+#[must_use]
+pub fn hud_layout(
+    gui_w: i32,
+    gui_h: i32,
+    position: i32,
+    offset_x: i32,
+    offset_y: i32,
+    progress: f64,
+) -> Option<HudPlacement> {
+    let (x, y, side) = match position {
+        0 => (10 + offset_x, 30 + offset_y, HudSide::Left),
+        1 => (10 + offset_x, gui_h / 2 + offset_y, HudSide::Left),
+        2 => (10 + offset_x, gui_h - 30 + offset_y, HudSide::Left),
+        3 => (gui_w - 8 - offset_x, 30 + offset_y, HudSide::Right),
+        4 => (gui_w - 8 - offset_x, gui_h / 2 + offset_y, HudSide::Right),
+        5 => (gui_w - 8 - offset_x, gui_h - 30 + offset_y, HudSide::Right),
+        _ => return None,
+    };
+    let slide = (f64::from(HUD_SLIDE) * progress) as f32;
+    let x = x as f32 + if side == HudSide::Left { -slide } else { slide };
+    let y = y as f32;
+    Some(HudPlacement {
+        // The blit's 28x156 at the 0.33 pose, offset -18/-78 in texture
+        // space (`HudHandler.java:57-63`).
+        bar: [
+            x - 18.0 * HUD_SCALE,
+            y - 78.0 * HUD_SCALE,
+            28.0 * HUD_SCALE,
+            HUD_BAR_HEIGHT,
+        ],
+        text_x: if side == HudSide::Left {
+            x + 6.0
+        } else {
+            x - 8.0
+        },
+        text_y: y - 21.0,
+        side,
+    })
+}
+
+/// The drawn height of the HUD's energy fill in GUI pixels: upstream
+/// `getEnergyBarScaled` is `(int)(energy * 156 / capacity)` in texture
+/// space (0 when either is 0), then the pose scale applies. Charge above
+/// capacity clamps to the full bar.
+#[must_use]
+pub fn hud_bar_height(energy: u32, capacity: u32) -> f32 {
+    if capacity == 0 || energy == 0 {
+        return 0.0;
+    }
+    let texels = u64::from(energy.min(capacity)) * 156 / u64::from(capacity);
+    texels as f32 * HUD_SCALE
+}
+
+/// The HUD's compact fuel readout (`HudHandler.getFuelComponent`):
+/// `N FE` below 1000, else `Nk FE`, `N.MM FE`, `N.MG FE` with integer
+/// truncation of the fraction.
+#[must_use]
+pub fn hud_fuel_text(energy: u32) -> String {
+    if energy >= 1_000_000_000 {
+        let big = energy / 1_000_000_000;
+        let small = (energy - big * 1_000_000_000) / 100_000_000;
+        if small == 0 {
+            format!("{big}G FE")
+        } else {
+            format!("{big}.{small}G FE")
+        }
+    } else if energy >= 1_000_000 {
+        let big = energy / 1_000_000;
+        let small = (energy - big * 1_000_000) / 100_000;
+        if small == 0 {
+            format!("{big}M FE")
+        } else {
+            format!("{big}.{small}M FE")
+        }
+    } else if energy >= 1000 {
+        format!("{}k FE", energy / 1000)
+    } else {
+        format!("{energy} FE")
+    }
+}
+
+/// One frame of the HUD slide animation: the progress eases toward 1 while
+/// hidden and toward 0 while shown, by `speed` a frame, clamped
+/// (`HudHandler.java:47`: `Math.clamp(0, animationStep + animationProgress, 1)`).
+#[must_use]
+pub fn hud_animation_step(progress: f64, hidden: bool, speed: f64) -> f64 {
+    let step = if hidden { speed } else { -speed };
+    (step + progress).clamp(0.0, 1.0)
+}
+
+/// The HUD switch after a request: a bare `hud` toggles, `hud on|off`
+/// sets (`JetpackUtils.toggleHUD` flips the stack component; the explicit
+/// form is the command's own shape, as with the engine).
+#[must_use]
+pub fn hud_toggle(current: bool, requested: Option<bool>) -> bool {
+    requested.unwrap_or(!current)
+}
+
+/// The client config file ported from upstream's CLIENT spec
+/// (`ModConfigs.java:21-59`): `config/ironjetpacks-client.toml`, the
+/// NeoForge `<mod id>-client.toml` spelling the pin's `Config::new`
+/// also derives.
+pub const CONFIG_FILE: &str = "ironjetpacks-client.toml";
+
+/// Upstream's client settings (`ModConfigs.java:21-59`): the `[General]`
+/// sound/particle toggles and the `[HUD]` block (enable, position, offsets,
+/// animation speed, show-over-chat), all defaulted as upstream.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientConfig {
+    /// `jetpackSounds` (`ENABLE_JETPACK_SOUNDS`, default true).
+    pub jetpack_sounds: bool,
+    /// `jetpackParticles` (`ENABLE_JETPACK_PARTICLES`, default true).
+    pub jetpack_particles: bool,
+    /// `[HUD] enable` (`ENABLE_HUD`, default true).
+    pub hud_enabled: bool,
+    /// `[HUD] position`, 0..=5 (`HUD_POSITION`, default 1: middle left).
+    pub hud_position: i32,
+    /// `[HUD] offsetX` (`HUD_OFFSET_X`, default 0).
+    pub hud_offset_x: i32,
+    /// `[HUD] offsetY` (`HUD_OFFSET_Y`, default 0).
+    pub hud_offset_y: i32,
+    /// `[HUD] animationSpeed`, 0..=1 (`HUD_ANIMATION_SPEED`, default 0.1).
+    pub hud_animation_speed: f64,
+    /// `[HUD] showOverChat` (`SHOW_HUD_OVER_CHAT`, default false). Parsed
+    /// and reported, but the pin exposes no open-screen read, so the chat
+    /// screen cannot be detected (recorded gap).
+    pub hud_show_over_chat: bool,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            jetpack_sounds: true,
+            jetpack_particles: true,
+            hud_enabled: true,
+            hud_position: 1,
+            hud_offset_x: 0,
+            hud_offset_y: 0,
+            hud_animation_speed: 0.1,
+            hud_show_over_chat: false,
+        }
+    }
+}
+
+/// Parse the client config text the game hands back at
+/// `config_loading` (TOML by convention, parsed here): the `[General]`
+/// booleans `jetpackSounds`/`jetpackParticles` and the `[HUD]` keys
+/// `enable`/`position`/`offsetX`/`offsetY`/`animationSpeed`/`showOverChat`,
+/// `#` comments tolerated. A missing or malformed value keeps upstream's
+/// default (or the earlier line's value); position clamps to 0..=5 and
+/// animation speed to 0..=1, as upstream's `defineInRange`.
+#[must_use]
+pub fn parse_client_config(text: &str) -> ClientConfig {
+    let mut config = ClientConfig::default();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.split('#').next().unwrap_or("").trim();
+        match key.trim() {
+            "jetpackSounds" => {
+                if let Ok(value) = value.parse::<bool>() {
+                    config.jetpack_sounds = value;
+                }
+            }
+            "jetpackParticles" => {
+                if let Ok(value) = value.parse::<bool>() {
+                    config.jetpack_particles = value;
+                }
+            }
+            "enable" => {
+                if let Ok(value) = value.parse::<bool>() {
+                    config.hud_enabled = value;
+                }
+            }
+            "position" => {
+                if let Ok(value) = value.parse::<i32>() {
+                    config.hud_position = value.clamp(0, 5);
+                }
+            }
+            "offsetX" => {
+                if let Ok(value) = value.parse::<i32>() {
+                    config.hud_offset_x = value;
+                }
+            }
+            "offsetY" => {
+                if let Ok(value) = value.parse::<i32>() {
+                    config.hud_offset_y = value;
+                }
+            }
+            "animationSpeed" => {
+                if let Ok(value) = value.parse::<f64>() {
+                    config.hud_animation_speed = value.clamp(0.0, 1.0);
+                }
+            }
+            "showOverChat" => {
+                if let Ok(value) = value.parse::<bool>() {
+                    config.hud_show_over_chat = value;
+                }
+            }
+            _ => {}
+        }
+    }
+    config
+}
+
+/// The default `ironjetpacks-client.toml` text `register_configs`
+/// writes when the file is missing: upstream's `[General]` and `[HUD]`
+/// keys at their defaults (`ModConfigs.java:25-56`).
+#[must_use]
+pub fn format_client_config(config: &ClientConfig) -> String {
+    format!(
+        "# Iron Jetpacks (Horizon) — client settings.\n\
+         [General]\n\
+         # Enable jetpack sounds?\n\
+         jetpackSounds = {}\n\
+         # Enable jetpack particles?\n\
+         jetpackParticles = {}\n\
+         [HUD]\n\
+         # Enable the HUD?\n\
+         enable = {}\n\
+         # The position preset for the HUD.\n\
+         # 0=Top Left, 1=Middle Left, 2=Bottom Left, 3=Top Right, 4=Middle Right, 5=Bottom Right\n\
+         position = {}\n\
+         # The X offset for the HUD.\n\
+         offsetX = {}\n\
+         # The Y offset for the HUD.\n\
+         offsetY = {}\n\
+         # The animation speed for the HUD. lower = slower, higher = faster. 1 is instant.\n\
+         animationSpeed = {}\n\
+         # Show HUD over the chat?\n\
+         showOverChat = {}\n",
+        config.jetpack_sounds,
+        config.jetpack_particles,
+        config.hud_enabled,
+        config.hud_position,
+        config.hud_offset_x,
+        config.hud_offset_y,
+        config.hud_animation_speed,
+        config.hud_show_over_chat
+    )
+}
+
 /// A command the mod owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -634,6 +1026,12 @@ pub enum Action {
     QueryTier,
     /// `ironjetpacks tier <name>`: stamp that tier's id on the worn stack.
     SetTier(&'static str),
+    /// `ironjetpacks hud`: flip the HUD switch.
+    ToggleHud,
+    /// `ironjetpacks hud on|off`: set the HUD switch.
+    SetHud(bool),
+    /// `ironjetpacks config`: report the loaded client toggles.
+    ConfigQuery,
     /// An `ironjetpacks` command with a bad argument.
     Bad,
 }
@@ -683,6 +1081,13 @@ pub fn parse(command: &str) -> Action {
                 None => Action::Bad,
             }
         }
+        (Some("ironjetpacks"), Some("hud"), None) => Action::ToggleHud,
+        (Some("ironjetpacks"), Some("hud"), Some(on)) if words.next().is_none() => match on {
+            "on" => Action::SetHud(true),
+            "off" => Action::SetHud(false),
+            _ => Action::Bad,
+        },
+        (Some("ironjetpacks"), Some("config"), None) => Action::ConfigQuery,
         (Some("ironjetpacks"), _, _) => Action::Bad,
         _ => Action::Unknown,
     }
@@ -899,6 +1304,20 @@ mod tests {
         assert_eq!(clamp_fuel(30_000_000, &diamond), 30_000_000);
         assert_eq!(clamp_fuel(99_999_999, &diamond), 30_000_000);
         assert_eq!(clamp_fuel(99_999_999, &IRON), 800_000);
+    }
+
+    /// The engine subcommand's whole grammar: the bare toggle, the literal
+    /// on/off forms the command tree registers, and the raw boolean words the
+    /// kept `<value:boolean>` argument never forwards (the glue rebuilds a
+    /// resolved boolean as on/off before the parser sees it).
+    #[test]
+    fn parses_the_engine_literal_forms() {
+        assert_eq!(parse("ironjetpacks engine"), Action::ToggleEngine);
+        assert_eq!(parse("ironjetpacks engine on"), Action::SetEngine(true));
+        assert_eq!(parse("ironjetpacks engine off"), Action::SetEngine(false));
+        assert_eq!(parse("ironjetpacks engine true"), Action::Bad);
+        assert_eq!(parse("ironjetpacks engine false"), Action::Bad);
+        assert_eq!(parse("ironjetpacks engine on off"), Action::Bad);
     }
 
     #[test]
@@ -1417,5 +1836,356 @@ mod tests {
                 sprint: false,
             }
         );
+    }
+
+    #[test]
+    fn engine_sound_wanted_mirrors_is_flying() {
+        // `JetpackUtils.isFlying` (:23-42), gated in the client handler by
+        // `ENABLE_JETPACK_SOUNDS` (default true, `ModConfigs.java:28`).
+        let base = (false, true, true, true, false, false, true);
+        let wanted = |spectator, equipped, engine_on, fuel_ok, hovering, airborne, holding_up| {
+            engine_sound_wanted(
+                spectator, equipped, engine_on, fuel_ok, hovering, airborne, holding_up,
+            )
+        };
+        assert!(wanted(
+            base.0, base.1, base.2, base.3, base.4, base.5, base.6
+        ));
+        assert!(!wanted(
+            true, base.1, base.2, base.3, base.4, base.5, base.6
+        ));
+        assert!(!wanted(
+            base.0, false, base.2, base.3, base.4, base.5, base.6
+        ));
+        assert!(!wanted(
+            base.0, base.1, false, base.3, base.4, base.5, base.6
+        ));
+        assert!(!wanted(
+            base.0, base.1, base.2, false, base.4, base.5, base.6
+        ));
+        // Hovering: airborne is the trigger, the jump key is not consulted.
+        assert!(wanted(base.0, base.1, base.2, base.3, true, true, false));
+        assert!(!wanted(base.0, base.1, base.2, base.3, true, false, true));
+        // Not hovering: the ascend key is the trigger.
+        assert!(!wanted(base.0, base.1, base.2, base.3, false, true, false));
+    }
+
+    #[test]
+    fn nozzle_offsets_match_upstream_exhaust() {
+        // `JetpackClientHandler.java:33-44`: offsets (±0.18, −0.90, −0.30)
+        // rotated by body yaw; crouching adds (−0.10 y, −0.30 z).
+        let [left, right] = nozzle_offsets(0.0, false);
+        assert_eq!(left, [-0.18, -0.90, -0.30]);
+        assert_eq!(right, [0.18, -0.90, -0.30]);
+        let [sneak_left, sneak_right] = nozzle_offsets(0.0, true);
+        assert_eq!(sneak_left, [-0.18, -1.00, -0.60]);
+        assert_eq!(sneak_right, [0.18, -1.00, -0.60]);
+        // Yaw 90 rotation (`living_air.rs` moveRelative form).
+        let [turned_left, turned_right] = nozzle_offsets(90.0, false);
+        assert!((turned_left[0] - 0.30).abs() < 1e-9 && (turned_left[2] + 0.18).abs() < 1e-9);
+        assert!((turned_right[0] - 0.30).abs() < 1e-9 && (turned_right[2] - 0.18).abs() < 1e-9);
+    }
+
+    #[test]
+    fn exhaust_emits_only_while_thrusting() {
+        // Two nozzles × (flame + smoke), one particle each per thrust tick
+        // (`JetpackClientHandler.java:39-44`); nothing while idle.
+        assert_eq!(exhaust_count(true), 1);
+        assert_eq!(exhaust_count(false), 0);
+    }
+
+    #[test]
+    fn upgrade_target_accepts_predecessor_tiers() {
+        // Gap 6a carry-over gate: the upgrade recipe for a tier accepts any
+        // centre jetpack of numeric tier − 1 (`JetpackTierIngredient` test:
+        // `jetpack.tier == this.tier`); the wood→copper and copper→iron
+        // crafts the harness drives are the two in-game cases.
+        let target =
+            |recipe: &str, centre: Option<&str>| upgrade_target(recipe, centre).map(|tier| tier.id);
+        assert_eq!(
+            target("ironjetpacks:copper_jetpack", Some("ironjetpacks:wood")),
+            Some("ironjetpacks:copper")
+        );
+        assert_eq!(
+            target("ironjetpacks:iron_jetpack", Some("ironjetpacks:stone")),
+            Some("ironjetpacks:iron")
+        );
+        assert_eq!(
+            target("ironjetpacks:iron_jetpack", Some("ironjetpacks:copper")),
+            Some("ironjetpacks:iron")
+        );
+        // A legacy stack with no tier component resolves to iron (numeric
+        // 2), so it is a predecessor for gold (numeric 3).
+        assert_eq!(
+            target("ironjetpacks:gold_jetpack", None),
+            Some("ironjetpacks:gold")
+        );
+    }
+
+    #[test]
+    fn upgrade_target_refuses_wrong_centre_and_non_upgrades() {
+        // Wrong numeric tier in the centre crafts nothing (the harness's
+        // wrong-centre control), a self-craft has no predecessor tier, and
+        // creative has no recipes upstream (null material).
+        assert_eq!(
+            upgrade_target("ironjetpacks:iron_jetpack", Some("ironjetpacks:wood")),
+            None
+        );
+        assert_eq!(
+            upgrade_target("ironjetpacks:wood_jetpack", Some("ironjetpacks:wood")),
+            None
+        );
+        assert_eq!(
+            upgrade_target("ironjetpacks:copper_jetpack", Some("ironjetpacks:stone")),
+            None
+        );
+        assert_eq!(
+            upgrade_target("ironjetpacks:copper_jetpack", Some("ironjetpacks:bogus")),
+            None
+        );
+        assert_eq!(
+            upgrade_target("ironjetpacks:cell", Some("ironjetpacks:wood")),
+            None
+        );
+        assert_eq!(
+            upgrade_target("minecraft:oak_planks", Some("ironjetpacks:wood")),
+            None
+        );
+        assert_eq!(
+            upgrade_target(
+                "ironjetpacks:creative_jetpack",
+                Some("ironjetpacks:emerald")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn client_config_defaults_to_both_on_and_round_trips() {
+        // Upstream CLIENT defaults: jetpackSounds and jetpackParticles
+        // both define true (`ModConfigs.java:28,31`).
+        let default = ClientConfig::default();
+        assert!(default.jetpack_sounds && default.jetpack_particles);
+        let text = format_client_config(&default);
+        assert!(text.contains("jetpackSounds = true"), "{text}");
+        assert!(text.contains("jetpackParticles = true"), "{text}");
+        assert_eq!(parse_client_config(&text), default);
+    }
+
+    #[test]
+    fn client_config_parses_toggles_and_ignores_the_rest() {
+        let text = "# Iron Jetpacks client settings.\n\
+                    [General]\n\
+                    jetpackSounds = false\n\
+                    jetpackParticles=false # off\n\
+                    advancedTooltips = false\n\
+                    jetpackSounds = maybe\n";
+        // The malformed last sound line is ignored, keeping false.
+        assert_eq!(
+            parse_client_config(text),
+            ClientConfig {
+                jetpack_sounds: false,
+                jetpack_particles: false,
+                ..ClientConfig::default()
+            }
+        );
+        // Missing keys keep upstream's defaults; sections and spacing do
+        // not matter to the parser.
+        assert!(!parse_client_config("[HUD]\nenable = false\n").hud_enabled);
+        assert_eq!(parse_client_config(""), ClientConfig::default());
+    }
+
+    #[test]
+    fn parse_config_query_command() {
+        assert_eq!(parse("ironjetpacks config"), Action::ConfigQuery);
+        assert_eq!(parse("ironjetpacks config extra"), Action::Bad);
+    }
+
+    #[test]
+    fn numeric_tiers_match_the_recipe_table() {
+        // The numeric tiers are the recipe generation table's
+        // (`tools/gen_recipes.py` TIERS, from `ModJetpacks.java:10-24`):
+        // wood 0; stone/copper 1; iron/bronze/silver 2;
+        // gold/steel/electrum/invar 3; diamond/platinum 4; emerald 5.
+        // Creative is declared but unnumbered there (no recipes).
+        assert_eq!(numeric_tier("ironjetpacks:wood"), Some(0));
+        assert_eq!(numeric_tier("ironjetpacks:copper"), Some(1));
+        assert_eq!(numeric_tier("ironjetpacks:iron"), Some(2));
+        assert_eq!(numeric_tier("ironjetpacks:emerald"), Some(5));
+        assert_eq!(numeric_tier("ironjetpacks:creative"), None);
+        assert_eq!(numeric_tier("ironjetpacks:bogus"), None);
+    }
+
+    // ---- HUD slice (upstream `client/handler/HudHandler.java`) ----
+
+    #[test]
+    fn hud_layout_places_the_six_presets() {
+        // Preset 1 (upstream default): (10, height/2), text on the right.
+        let p = hud_layout(1280, 720, 1, 0, 0, 0.0).expect("preset 1");
+        assert_eq!(p.side, HudSide::Left);
+        assert!((p.text_x - 16.0).abs() < 1e-4, "{}", p.text_x);
+        assert!((p.bar[0] - 4.06).abs() < 1e-4, "{}", p.bar[0]);
+        assert!((p.bar[1] - 334.26).abs() < 1e-4, "{}", p.bar[1]);
+        assert!((p.bar[2] - 9.24).abs() < 1e-4);
+        assert!((p.bar[3] - 51.48).abs() < 1e-4);
+        // Preset 0: top left.
+        let p0 = hud_layout(1280, 720, 0, 0, 0, 0.0).unwrap();
+        assert_eq!(p0.side, HudSide::Left);
+        assert!((p0.bar[0] - 4.06).abs() < 1e-4);
+        assert!((p0.bar[1] - 4.26).abs() < 1e-4);
+        // Preset 5: bottom right, text on the left.
+        let p5 = hud_layout(1280, 720, 5, 0, 0, 0.0).unwrap();
+        assert_eq!(p5.side, HudSide::Right);
+        assert!((p5.bar[0] - 1266.06).abs() < 1e-4);
+        assert!((p5.bar[1] - 664.26).abs() < 1e-4);
+        assert!((p5.text_x - 1264.0).abs() < 1e-4);
+        // Offsets move the anchor on both axes.
+        let off = hud_layout(1280, 720, 0, 5, -7, 0.0).unwrap();
+        assert!((off.bar[0] - 9.06).abs() < 1e-4);
+        assert!((off.bar[1] - (-2.74)).abs() < 1e-4);
+        // An out-of-range preset draws nothing.
+        assert!(hud_layout(1280, 720, 6, 0, 0, 0.0).is_none());
+        assert!(hud_layout(1280, 720, -1, 0, 0, 0.0).is_none());
+    }
+
+    #[test]
+    fn hud_layout_slides_toward_its_edge() {
+        let left = hud_layout(1280, 720, 0, 0, 0, 0.5).unwrap();
+        assert!(
+            (left.bar[0] - (4.06 - 35.0)).abs() < 1e-2,
+            "{}",
+            left.bar[0]
+        );
+        let right = hud_layout(1280, 720, 3, 0, 0, 0.5).unwrap();
+        assert!(
+            (right.bar[0] - (1266.06 + 35.0)).abs() < 1e-2,
+            "{}",
+            right.bar[0]
+        );
+        // The vertical anchor does not slide.
+        assert!((right.bar[1] - 4.26).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hud_layout_matrix_preset_two_with_offsets() {
+        // Preset 2 (bottom left) with the offsets and at rest: the anchor is
+        // (10 + 7, height - 30 - 5) and the bar blits 18/-78 texels at 0.33.
+        let p = hud_layout(1280, 720, 2, 7, -5, 0.0).expect("preset 2");
+        assert_eq!(p.side, HudSide::Left);
+        assert!((p.bar[0] - 11.06).abs() < 1e-4, "{}", p.bar[0]);
+        assert!((p.bar[1] - 659.26).abs() < 1e-4, "{}", p.bar[1]);
+        assert!((p.bar[2] - 9.24).abs() < 1e-4);
+        assert!((p.bar[3] - 51.48).abs() < 1e-4);
+        assert!((p.text_x - 23.0).abs() < 1e-4, "{}", p.text_x);
+        assert!((p.text_y - 664.0).abs() < 1e-4, "{}", p.text_y);
+    }
+
+    #[test]
+    fn hud_layout_slide_is_seventy_gui_pixels() {
+        // Upstream `getOffset` slides 70 units before the pose is applied and
+        // the 0.33 pose scales them back, so the bar moves 70 GUI pixels at
+        // full progress (not 70 / 0.33).
+        let rest = hud_layout(1280, 720, 0, 0, 0, 0.0).unwrap();
+        let half = hud_layout(1280, 720, 0, 0, 0, 0.5).unwrap();
+        let hidden = hud_layout(1280, 720, 0, 0, 0, 1.0).unwrap();
+        assert!(
+            (half.bar[0] - (rest.bar[0] - 35.0)).abs() < 1e-4,
+            "{}",
+            half.bar[0]
+        );
+        assert!(
+            (hidden.bar[0] - (rest.bar[0] - 70.0)).abs() < 1e-4,
+            "{}",
+            hidden.bar[0]
+        );
+        let right = hud_layout(1280, 720, 5, 0, 0, 1.0).unwrap();
+        assert!(
+            (right.bar[0] - (1266.06 + 70.0)).abs() < 1e-4,
+            "{}",
+            right.bar[0]
+        );
+    }
+
+    #[test]
+    fn hud_bar_height_scales_with_charge() {
+        // Upstream truncates the texture-space height first:
+        // (int)(i * 156 / j), then the 0.33 pose scale.
+        assert!((hud_bar_height(400_000, 800_000) - 25.74).abs() < 1e-4);
+        assert!((hud_bar_height(0, 800_000) - 0.0).abs() < 1e-4);
+        assert!((hud_bar_height(800_000, 800_000) - 51.48).abs() < 1e-4);
+        assert!((hud_bar_height(900_000, 800_000) - 51.48).abs() < 1e-4);
+        assert!((hud_bar_height(100, 0) - 0.0).abs() < 1e-4);
+        assert!((hud_bar_height(1, 800_000) - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hud_fuel_text_matches_upstream_units() {
+        assert_eq!(hud_fuel_text(950), "950 FE");
+        assert_eq!(hud_fuel_text(1_500), "1k FE");
+        assert_eq!(hud_fuel_text(1_000_000), "1M FE");
+        assert_eq!(hud_fuel_text(2_500_000), "2.5M FE");
+        assert_eq!(hud_fuel_text(1_200_000_000), "1.2G FE");
+        assert_eq!(hud_fuel_text(0), "0 FE");
+    }
+
+    #[test]
+    fn hud_animation_approaches_its_target_and_clamps() {
+        assert!((hud_animation_step(0.0, true, 0.1) - 0.1).abs() < 1e-9);
+        assert!((hud_animation_step(0.5, false, 0.1) - 0.4).abs() < 1e-9);
+        assert!((hud_animation_step(0.05, false, 0.1) - 0.0).abs() < 1e-9);
+        assert!((hud_animation_step(0.95, true, 0.1) - 1.0).abs() < 1e-9);
+        assert!((hud_animation_step(1.0, false, 1.0) - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hud_toggle_follows_the_engine_toggle_shape() {
+        assert!(!hud_toggle(true, None));
+        assert!(hud_toggle(false, None));
+        assert!(hud_toggle(false, Some(true)));
+        assert!(hud_toggle(true, Some(true)));
+        assert!(!hud_toggle(true, Some(false)));
+    }
+
+    #[test]
+    fn parse_hud_command() {
+        assert_eq!(parse("ironjetpacks hud"), Action::ToggleHud);
+        assert_eq!(parse("ironjetpacks hud on"), Action::SetHud(true));
+        assert_eq!(parse("ironjetpacks hud off"), Action::SetHud(false));
+        assert_eq!(parse("ironjetpacks hud maybe"), Action::Bad);
+        assert_eq!(parse("ironjetpacks hud on extra"), Action::Bad);
+    }
+
+    #[test]
+    fn hud_config_keys_round_trip() {
+        let text = "[HUD]\nenable = false\nposition = 3\noffsetX = -4\noffsetY = 6\n\
+                    animationSpeed = 0.5\nshowOverChat = true\n";
+        let config = parse_client_config(text);
+        assert!(!config.hud_enabled);
+        assert_eq!(config.hud_position, 3);
+        assert_eq!(config.hud_offset_x, -4);
+        assert_eq!(config.hud_offset_y, 6);
+        assert!((config.hud_animation_speed - 0.5).abs() < 1e-9);
+        assert!(config.hud_show_over_chat);
+        assert_eq!(parse_client_config(&format_client_config(&config)), config);
+    }
+
+    #[test]
+    fn hud_config_values_are_clamped_and_malformed_kept() {
+        let config =
+            parse_client_config("[HUD]\nposition = 9\nanimationSpeed = 4.0\noffsetX = nope\n");
+        assert_eq!(config.hud_position, 5);
+        assert!((config.hud_animation_speed - 1.0).abs() < 1e-9);
+        assert_eq!(config.hud_offset_x, 0);
+        let defaults = ClientConfig::default();
+        assert!(defaults.hud_enabled);
+        assert_eq!(defaults.hud_position, 1);
+        assert_eq!(defaults.hud_offset_x, 0);
+        assert_eq!(defaults.hud_offset_y, 0);
+        assert!((defaults.hud_animation_speed - 0.1).abs() < 1e-9);
+        assert!(!defaults.hud_show_over_chat);
+        // Negative offset parses; a negative position clamps to 0.
+        let negative = parse_client_config("[HUD]\nposition = -2\noffsetY = -9\n");
+        assert_eq!(negative.hud_position, 0);
+        assert_eq!(negative.hud_offset_y, -9);
     }
 }
