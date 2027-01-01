@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
     self, ClientHost, ClientTickPreEvent, Command, CommandArgumentValue, CommandInvocation,
-    CommandSource, Component, ComponentTypesEvent, Compound, DataLoadContext, EnergyHandler,
+    CommandSource, Component, ComponentTypesEvent, Compound, ConfigPath, ServerAboutToStartEvent, DataLoadContext, EnergyHandler,
     EquipmentSlot, Flow, GameMode, Hooks, HostSide, ITEM_ENERGY, Identifier, InputKeyEvent,
     ItemBarEvent, ItemPart, ItemPlace, ItemStack, KeyAction, KeyRegistration,
     ModifyDefaultComponentsEvent, PlayerInputEvent, PlayerRef, PlayerTickPostEvent,
@@ -38,6 +38,8 @@ const HOVER: &str = "ironjetpacks:hover";
 const THROTTLE: &str = "ironjetpacks:throttle";
 /// Registered keybind ids and upstream defaults (`KeybindHandler` in the
 /// 1.21.1 jar: hover GLFW 72 = H, increment 46 = `.`, decrement 44 = `,`).
+const ENGINE_KEY: &str = "engine";
+const ENGINE_KEY_DEFAULT: &str = "key.keyboard.v";
 const HOVER_KEY: &str = "hover";
 const HOVER_KEY_DEFAULT: &str = "key.keyboard.h";
 const THROTTLE_UP_KEY: &str = "increment_throttle";
@@ -68,6 +70,41 @@ static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
 fn store() -> MutexGuard<'static, Option<Store>> {
     STORE.lock().expect("ironjetpacks store lock poisoned")
+}
+
+/// Where upstream keeps one file per tier, in the game's `config/`.
+const TIER_FOLDER: &str = "ironjetpacks/jetpacks";
+
+/// Reads upstream's tier files. A folder that isn't there changes nothing; a file that can't be
+/// read is left out, with a line in the log.
+fn load_tiers(host: &dyn mod_api::Host) {
+    let files = host.config_files();
+    let Ok(folder) = ConfigPath::new(TIER_FOLDER) else {
+        return;
+    };
+    let mut tiers = Vec::new();
+    // Far more than anybody has; upstream ships 14.
+    for entry in files.list(&folder, None, 100).unwrap_or_default() {
+        if !entry.name.ends_with(".json") {
+            continue;
+        }
+        let parsed = ConfigPath::new(&format!("{TIER_FOLDER}/{}", entry.name))
+            .and_then(|path| files.read(&path))
+            .ok()
+            .and_then(|bytes| mod_api::serde_json::from_slice::<mod_api::serde_json::Value>(&bytes).ok());
+        let tier = parsed.as_ref().and_then(|tier| {
+            runtime::configured_tier(
+                tier.get("name")?.as_str()?,
+                tier.get("creative").and_then(|v| v.as_bool()).unwrap_or(false),
+                |key| tier.get(key)?.as_f64(),
+            )
+        });
+        match tier {
+            Some(tier) => tiers.push(tier),
+            None => eprintln!("[ironjetpacks] {TIER_FOLDER}/{} is not a jetpack tier", entry.name),
+        }
+    }
+    runtime::configure(tiers);
 }
 
 /// `minecraft:custom_data`, read and written as the compound it is.
@@ -615,6 +652,10 @@ impl Hooks for Mod {
         // own chat (see `input_key`), the route utilityvest proved at this
         // pin; the labels are the carried lang keys.
         r.register_key_mapping(
+            KeyRegistration::new(ENGINE_KEY, ENGINE_KEY_DEFAULT)
+                .label("keybind.ironjetpacks.engine"),
+        );
+        r.register_key_mapping(
             KeyRegistration::new(HOVER_KEY, HOVER_KEY_DEFAULT).label("keybind.ironjetpacks.hover"),
         );
         r.register_key_mapping(
@@ -634,6 +675,15 @@ impl Hooks for Mod {
                 }) as Box<dyn EnergyHandler>)
             },
         );
+    }
+
+    /// The tiers of this game before its world opens.
+    fn server_about_to_start(
+        &self,
+        host: &mut dyn ServerHost,
+        _event: &mut ServerAboutToStartEvent,
+    ) {
+        load_tiers(&*host);
     }
 
     fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
@@ -698,7 +748,9 @@ impl Hooks for Mod {
         }
         let bound = |id: &str| host.mod_key("ironjetpacks", id).map(|(key, _mods)| key);
         let layout = event.layout_key;
-        if key_presses(bound(HOVER_KEY).as_deref(), event.key, layout, true) {
+        if key_presses(bound(ENGINE_KEY).as_deref(), event.key, layout, true) {
+            let _ = host.send_chat("/ironjetpacks engine");
+        } else if key_presses(bound(HOVER_KEY).as_deref(), event.key, layout, true) {
             let _ = host.send_chat("/ironjetpacks hover");
         } else if key_presses(bound(THROTTLE_UP_KEY).as_deref(), event.key, layout, true) {
             let _ = host.send_chat("/ironjetpacks throttle up");
