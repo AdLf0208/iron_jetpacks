@@ -271,7 +271,46 @@ pub const TIERS: [Tier; 14] = [
 /// falls back to the zero-stat UNDEFINED tier, which the glue refuses.
 #[must_use]
 pub fn tier_by_id(id: &str) -> Option<Tier> {
-    TIERS.iter().copied().find(|tier| tier.id == id)
+    let configured = CONFIGURED.read().unwrap_or_else(|e| e.into_inner());
+    let mut tiers = configured.iter().chain(&TIERS);
+    tiers.find(|tier| tier.id == id).copied()
+}
+
+/// The tiers `config/ironjetpacks/jetpacks/*.json` changes or adds, ahead of [`TIERS`].
+static CONFIGURED: std::sync::RwLock<Vec<Tier>> = std::sync::RwLock::new(Vec::new());
+
+/// Takes the configured tiers in place of the ones before.
+pub fn configure(tiers: Vec<Tier>) {
+    *CONFIGURED.write().unwrap_or_else(|e| e.into_inner()) = tiers;
+}
+
+/// One tier from upstream's file for it: `text` answers its texts and switches, `number` its
+/// numbers. A number that is missing keeps the tier's own, or the iron tier's for a new one.
+pub fn configured_tier(name: &str, creative: bool, number: impl Fn(&str) -> Option<f64>) -> Option<Tier> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        return None;
+    }
+    let id = format!("ironjetpacks:{name}");
+    let base = tier_by_id(&id);
+    let value = |key: &str, own: f64| number(key).filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(own);
+    let from = base.unwrap_or(IRON);
+    Some(Tier {
+        // A new name is kept for the rest of the run, once.
+        id: base.map_or_else(|| &*Box::leak(id.into_boxed_str()), |tier| tier.id),
+        creative,
+        // An item's energy is an `i32`.
+        capacity: value("capacity", f64::from(from.capacity)).min(f64::from(i32::MAX)) as u32,
+        usage: value("usage", f64::from(from.usage)) as u32,
+        speed_vert: value("speedVertical", from.speed_vert),
+        accel_vert: value("accelVertical", from.accel_vert),
+        speed_side: value("speedSideways", from.speed_side),
+        speed_hover_ascend: value("speedHoverAscend", from.speed_hover_ascend),
+        speed_hover_descend: value("speedHoverDescend", from.speed_hover_descend),
+        speed_hover_slow: value("speedHover", from.speed_hover_slow),
+        sprint_speed: value("sprintSpeedMulti", from.sprint_speed),
+        sprint_speed_vert: value("sprintSpeedMultiVertical", from.sprint_speed_vert),
+        sprint_fuel: value("sprintFuelMulti", from.sprint_fuel),
+    })
 }
 
 /// The tier a worn stack flies as, from its `jetpack_id` component
@@ -283,7 +322,7 @@ pub fn tier_by_id(id: &str) -> Option<Tier> {
 #[must_use]
 pub fn resolve_tier(component: Option<&str>) -> Option<Tier> {
     match component {
-        None => Some(IRON),
+        None => tier_by_id(IRON.id),
         Some(id) => tier_by_id(id),
     }
 }
@@ -1417,5 +1456,29 @@ mod tests {
                 sprint: false,
             }
         );
+    }
+
+    #[test]
+    fn a_configured_tier_keeps_what_its_file_leaves_out() {
+        let numbers = |key: &str| match key {
+            "capacity" => Some(120_000.0),
+            "speedVertical" => Some(0.2),
+            "usage" => Some(f64::NAN),
+            _ => None,
+        };
+        let silver = configured_tier("silver", false, numbers).unwrap();
+        let own = TIERS.iter().find(|tier| tier.id == "ironjetpacks:silver").unwrap();
+        assert_eq!(silver, Tier { capacity: 120_000, speed_vert: 0.2, ..*own });
+        let new = configured_tier("vibranium", false, numbers).unwrap();
+        assert_eq!(new, Tier { id: "ironjetpacks:vibranium", capacity: 120_000, speed_vert: 0.2, ..IRON });
+        assert!(configured_tier("../silver", false, numbers).is_none());
+
+        // Only the configured tier changes, and only until the next configuration.
+        assert_eq!(tier_by_id("ironjetpacks:vibranium"), None);
+        configure(vec![new]);
+        assert_eq!(tier_by_id("ironjetpacks:vibranium"), Some(new));
+        assert_eq!(tier_by_id("ironjetpacks:silver"), Some(*own));
+        configure(Vec::new());
+        assert_eq!(tier_by_id("ironjetpacks:vibranium"), None);
     }
 }
